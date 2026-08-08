@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+set -e
+
+# Config
+VERSION="0.0.4"
+
+LDFLAGS="
+-s -w
+-X 'clash_sing_service/interval.Version=${VERSION}'
+"
+
+echo "Building clash_sing_helper..."
+echo "Version: ${VERSION}"
+
+echo "================================="
+echo "Start build"
+
+go mod tidy
+mkdir -p .build
+
+echo "Building darwin amd64 clash_sing_helper ..."
+GOOS=darwin GOARCH=amd64 go build -trimpath -ldflags "${LDFLAGS}" -o .build/darwin/amd64/clash_sing_helper .
+echo "Build darwin amd64 clash_sing_helper success: '.build/darwin/amd64/clash_sing_helper'"
+
+echo "Building darwin arm64 clash_sing_helper ..."
+GOOS=darwin GOARCH=arm64 go build -trimpath -ldflags "${LDFLAGS}" -o .build/darwin/arm64/clash_sing_helper .
+echo "Build darwin arm64 clash_sing_helper success: '.build/darwin/arm64/clash_sing_helper'"
+
+echo "Building linux amd64 clash_sing_helper ..."
+GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "${LDFLAGS}" -o .build/linux/amd64/clash_sing_helper .
+echo "Build linux amd64 clash_sing_helper success: '.build/linux/amd64/clash_sing_helper'"
+
+echo "Building linux arm64 clash_sing_helper ..."
+GOOS=linux GOARCH=arm64 go build -trimpath -ldflags "${LDFLAGS}" -o .build/linux/arm64/clash_sing_helper .
+echo "Build linux arm64 clash_sing_helper success: '.build/linux/arm64/clash_sing_helper'"
+
+echo "Building windows 386 clash_sing_helper ..."
+GOOS=windows GOARCH=386 go build -trimpath -ldflags "${LDFLAGS}" -o .build/windows/386/clash_sing_helper.exe .
+echo "Build windows 386 clash_sing_helper success: '.build/windows/386/clash_sing_helper.exe'"
+
+echo "Building windows amd64 clash_sing_helper ..."
+GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "${LDFLAGS}" -o .build/windows/amd64/clash_sing_helper.exe .
+echo "Build windows amd64 clash_sing_helper success: '.build/windows/amd64/clash_sing_helper.exe'"
+
+echo "Building windows arm64 clash_sing_helper ..."
+GOOS=windows GOARCH=arm64 go build -trimpath -ldflags "${LDFLAGS}" -o .build/windows/arm64/clash_sing_helper.exe .
+echo "Build windows arm64 clash_sing_helper success: '.build/windows/arm64/clash_sing_helper.exe'"
+
+echo "================================="
+echo "Start package"
+
+mkdir -p dist
+
+tar -C .build/darwin/amd64 -czf dist/darwin-amd64.tar.gz clash_sing_helper
+echo "Package darwin amd64 clash_sing_helper success: 'dist/darwin-amd64.tar.gz'"
+
+tar -C .build/darwin/arm64 -czf dist/darwin-arm64.tar.gz clash_sing_helper
+echo "Package darwin arm64 clash_sing_helper success: 'dist/darwin-arm64.tar.gz'"
+
+tar -C .build/linux/amd64 -czf dist/linux-amd64.tar.gz clash_sing_helper
+echo "Package linux amd64 clash_sing_helper success: 'dist/linux-amd64.zip'"
+
+tar -C .build/linux/arm64 -czf dist/linux-arm64.tar.gz clash_sing_helper
+echo "Package linux arm64 clash_sing_helper success: 'dist/linux-arm64.zip'"
+
+zip -q -j dist/windows-386.zip .build/windows/386/clash_sing_helper.exe
+echo "Package windows 386 clash_sing_helper success: 'dist/windows-386.zip'"
+
+zip -q -j dist/windows-amd64.zip .build/windows/amd64/clash_sing_helper.exe
+echo "Package windows amd64 clash_sing_helper success: 'dist/windows-amd64.zip'"
+
+zip -q -j dist/windows-arm64.zip .build/windows/arm64/clash_sing_helper.exe
+echo "Package windows arm64 clash_sing_helper success: 'dist/windows-arm64.zip'"
+
+echo "================================="
+echo "Start release"
+
+git tag "v${VERSION}"
+git push origin "v${VERSION}"
+
+gh release create "v${VERSION}" \
+  dist/darwin-amd64.tar.gz \
+  dist/darwin-arm64.tar.gz \
+  dist/linux-amd64.tar.gz \
+  dist/linux-arm64.tar.gz \
+  dist/windows-386.zip \
+  dist/windows-amd64.zip \
+  dist/windows-arm64.zip \
+  --title "v${VERSION}" \
+  --notes "[README](https://github.com/clash-sing/clash_sing_service/blob/v${VERSION}/README.md)"
+
+echo "Finish build clash_sing_helper"
