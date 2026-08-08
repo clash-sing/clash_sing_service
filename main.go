@@ -1,0 +1,243 @@
+package main
+
+import (
+	"flag"
+	"fmt"
+	"clash_sing_service/interval"
+	"log"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+
+	"github.com/kardianos/service"
+)
+
+var (
+	infoCmd      *flag.FlagSet
+	versionCmd   *flag.FlagSet
+	statusCmd    *flag.FlagSet
+	installCmd   *flag.FlagSet
+	uninstallCmd *flag.FlagSet
+	startCmd     *flag.FlagSet
+	stopCmd      *flag.FlagSet
+)
+
+func init() {
+	infoCmd = flag.NewFlagSet("info", flag.ExitOnError)
+	versionCmd = flag.NewFlagSet("version", flag.ExitOnError)
+	statusCmd = flag.NewFlagSet("status", flag.ExitOnError)
+	installCmd = flag.NewFlagSet("install", flag.ExitOnError)
+	uninstallCmd = flag.NewFlagSet("uninstall", flag.ExitOnError)
+	startCmd = flag.NewFlagSet("start", flag.ExitOnError)
+	stopCmd = flag.NewFlagSet("stop", flag.ExitOnError)
+}
+
+func getStdLogger() (*os.File, error) {
+	return os.Stdout, nil
+}
+
+func getFileLogger(config *interval.Config) (*os.File, error) {
+	return os.OpenFile(
+		filepath.Join(config.GetDir(), ".helper.log"),
+		os.O_CREATE|os.O_WRONLY|os.O_APPEND,
+		0644,
+	)
+}
+
+func main() {
+	var cmd string
+	if len(os.Args) > 1 {
+		cmd = os.Args[1]
+	}
+	switch cmd {
+	case "info":
+		fmt.Println(info())
+	case "version":
+		parts := strings.Split(interval.Version, ".")
+		var result strings.Builder
+		result.WriteString("1")
+		for _, p := range parts {
+			num, _ := strconv.Atoi(p)
+			result.WriteString(fmt.Sprintf("%02d", num))
+		}
+		fmt.Println(result.String())
+	case "status":
+		fmt.Println(status())
+	case "install":
+		if err := installCmd.Parse(os.Args[2:]); err != nil {
+			panic(err)
+		}
+		if err := install(); err != nil {
+			panic(err)
+		}
+	case "uninstall":
+		if err := uninstallCmd.Parse(os.Args[2:]); err != nil {
+			panic(err)
+		}
+		if err := uninstall(); err != nil {
+			panic(err)
+		}
+	case "start":
+		if err := startCmd.Parse(os.Args[2:]); err != nil {
+			panic(err)
+		}
+		if err := start(); err != nil {
+			panic(err)
+		}
+	case "stop":
+		if err := stopCmd.Parse(os.Args[2:]); err != nil {
+			panic(err)
+		}
+		if err := stop(); err != nil {
+			panic(err)
+		}
+	default:
+		if err := run(); err != nil {
+			panic(err)
+		}
+	}
+}
+
+func mustReadConfig() *interval.Config {
+	config, err := interval.ReadConfig()
+	if err != nil {
+		panic(err)
+	}
+	return config
+}
+
+func info() string {
+	config := mustReadConfig()
+	return strings.Join([]string{
+		fmt.Sprintf("Version: %v", interval.Version),
+		fmt.Sprintf("Execute: %v", config.Execute),
+		fmt.Sprintf("Config: %v", config.Config),
+		fmt.Sprintf("HelperName: %v", config.HelperName),
+		fmt.Sprintf("HelperDisplayName: %v", config.HelperDisplayName),
+		fmt.Sprintf("HelperDescription: %v", config.HelperDescription),
+		fmt.Sprintf("Port: %d", config.Port),
+	}, "\n")
+}
+
+func status() string {
+	srv, err := newService(mustReadConfig(), nil)
+	if err != nil {
+		return "error"
+	}
+	if interval.IsRunningByAPI() {
+		return "running"
+	}
+	status, err := srv.Status()
+	if err != nil {
+		if err == service.ErrNotInstalled {
+			return "notInstalled"
+		}
+		if interval.IsAccessDeniedError(err) {
+			return "stopped"
+		}
+		return "error"
+	}
+	switch status {
+	case service.StatusUnknown:
+		return "unknown"
+	case service.StatusRunning:
+		return "running"
+	case service.StatusStopped:
+		return "stopped"
+	default:
+		return "unknown"
+	}
+}
+
+func install() error {
+	config := mustReadConfig()
+	logger, err := getFileLogger(config)
+	if err != nil {
+		return err
+	}
+	srv, err := newService(mustReadConfig(), logger)
+	if err != nil {
+		return err
+	}
+	srv.Uninstall()
+	if err := srv.Install(); err != nil {
+		log.Println("Helper install failed:", err)
+		return err
+	}
+	if err := srv.Start(); err != nil {
+		log.Println("Helper install do start failed:", err)
+	}
+	log.Println("Helper install finish")
+	return nil
+}
+
+func uninstall() error {
+	config := mustReadConfig()
+	logger, err := getFileLogger(config)
+	if err != nil {
+		return err
+	}
+	srv, err := newService(mustReadConfig(), logger)
+	if err != nil {
+		return err
+	}
+	if err := srv.Stop(); err != nil {
+		log.Println("Helper uninstall do stop failed:", err)
+	}
+	if err := srv.Uninstall(); err != nil {
+		log.Println("Helper uninstall failed:", err)
+		return err
+	}
+	log.Println("Helper uninstall finish")
+	return nil
+}
+
+func start() error {
+	config := mustReadConfig()
+	logger, err := getFileLogger(config)
+	if err != nil {
+		return err
+	}
+	srv, err := newService(mustReadConfig(), logger)
+	if err != nil {
+		return err
+	}
+	if err := srv.Start(); err != nil {
+		log.Println("Helper start failed:", err)
+		return err
+	}
+	log.Println("Helper start finish")
+	return nil
+}
+
+func stop() error {
+	if status() == "running" {
+		if err := interval.ShutdownByAPI(); err != nil {
+			log.Println("Helper stop failed:", err)
+			return err
+		}
+		log.Println("Helper stop finish")
+	} else {
+		log.Println("Helper not running")
+	}
+	return nil
+}
+
+func run() error {
+	config := mustReadConfig()
+	logger, err := getFileLogger(config)
+	if err != nil {
+		return err
+	}
+	srv, err := newService(mustReadConfig(), logger)
+	if err != nil {
+		return err
+	}
+	if err := srv.Run(); err != nil {
+		log.Println("Helper run failed:", err)
+		return err
+	}
+	log.Println("Helper run finish")
+	return nil
+}

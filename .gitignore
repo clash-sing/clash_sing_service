@@ -28,5 +28,14 @@ go.work.sum
 .env
 
 # Editor/IDE
-# .idea/
-# .vscode/
+.idea/
+.vscode/
+
+.DS_Store
+
+/tmp
+/.build
+/dist
+*.log
+.claude/settings.local.json
+node_modules/
