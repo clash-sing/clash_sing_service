@@ -2,7 +2,7 @@
 set -e
 
 # Config
-VERSION="0.0.4"
+VERSION="0.0.5"
 
 LDFLAGS="
 -s -w
@@ -63,13 +63,13 @@ echo "Package linux amd64 clash_sing_helper success: 'dist/linux-amd64.zip'"
 tar -C .build/linux/arm64 -czf dist/linux-arm64.tar.gz clash_sing_helper
 echo "Package linux arm64 clash_sing_helper success: 'dist/linux-arm64.zip'"
 
-zip -q -j dist/windows-386.zip .build/windows/386/clash_sing_helper.exe
+powershell.exe -NoProfile -Command "Compress-Archive -Path '.build/windows/386/clash_sing_helper.exe' -DestinationPath 'dist/windows-386.zip' -Force -ErrorAction Stop"
 echo "Package windows 386 clash_sing_helper success: 'dist/windows-386.zip'"
 
-zip -q -j dist/windows-amd64.zip .build/windows/amd64/clash_sing_helper.exe
+powershell.exe -NoProfile -Command "Compress-Archive -Path '.build/windows/amd64/clash_sing_helper.exe' -DestinationPath 'dist/windows-amd64.zip' -Force -ErrorAction Stop"
 echo "Package windows amd64 clash_sing_helper success: 'dist/windows-amd64.zip'"
 
-zip -q -j dist/windows-arm64.zip .build/windows/arm64/clash_sing_helper.exe
+powershell.exe -NoProfile -Command "Compress-Archive -Path '.build/windows/arm64/clash_sing_helper.exe' -DestinationPath 'dist/windows-arm64.zip' -Force -ErrorAction Stop"
 echo "Package windows arm64 clash_sing_helper success: 'dist/windows-arm64.zip'"
 
 echo "================================="

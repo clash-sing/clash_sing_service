@@ -25,7 +25,7 @@ go build .
 `build.sh` 关键点：
 - 用 `-ldflags "-X 'clash_sing_service/interval.Version=${VERSION}'"` 把版本号注入 `interval.Version`（见 `interval/const.go`）。改版本只需改 `build.sh` 顶部的 `VERSION`，不要手改 `const.go`。
 - 发布走 **GitHub**（`gh release create`，仓库 `clash-sing/clash_sing_service`）。前置：本机需安装 `gh` CLI（`winget install --id GitHub.cli` 或 `scoop install gh`）并执行 `gh auth login`。**⚠️ 当前本机尚未安装 `gh`（2026-08-08 验证编译时确认），首次发布前需先补齐。**
-- **⚠️ Windows 本机打包会失败（待办）**：`build.sh` 用 `zip` 打包 Windows 产物，但 Windows Git Bash 无 `zip` 命令（报 `zip: command not found`），3 个 `windows-*.zip` 无法生成（darwin/linux 用 `tar` 正常）。待办：把 `zip -q -j dist/x.zip .build/.../clash_sing_helper.exe` 改成 PowerShell `Compress-Archive -Path <file> -DestinationPath <zip> -Force`（Windows 原生可用，`-Path` 传文件即只存 basename，语义等同 `zip -j`）。临时绕过：先 `sed '/^echo "Start release"/,$d' build.sh | bash`（截掉 release 段，避免误触发 git tag/push/GitHub release）做编译+打包，再用 `Compress-Archive` 手动补打 3 个 Windows zip。
+- **Windows 打包用 PowerShell `Compress-Archive`（非 `zip`）**：`build.sh` 打包 Windows 产物时调用 `powershell.exe -NoProfile -Command "Compress-Archive -Path '<file>' -DestinationPath '<zip>' -Force -ErrorAction Stop"`，因为 Windows Git Bash 无 `zip` 命令。`-Path` 传单文件即只存 basename（语义等同 `zip -j`，已验证 zip 内仅 `clash_sing_helper.exe`）；`-Force` 覆盖旧 zip，`-ErrorAction Stop` 确保打包失败时 `set -e` 能中止脚本（darwin/linux 仍用 `tar`）。
 
 ## Architecture — 双重身份
 
