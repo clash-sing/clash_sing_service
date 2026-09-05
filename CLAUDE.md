@@ -12,6 +12,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # 单平台快速构建（开发调试）
 go build .
 
+# 静态检查（本仓库没有任何 *_test.go 测试，go vet 是主要的代码验证手段）
+go vet ./...
+
 # 全平台交叉编译 + 打包（默认不发布）
 # 产物：darwin/linux × amd64/arm64，windows × amd64/arm64/386
 ./build.sh            # 编译 + 打包
@@ -19,7 +22,7 @@ go build .
 ```
 
 > **两种构建的产物名不同（反直觉，务必留意）**：
-> - `go build .`（无 `-o`）的输出名 = **Go module 名**（导入路径最后一段）= `clash_sing_service(.exe)`，仅用于本地调试，已被 `.gitignore` 忽略。
+> - `go build .`（无 `-o`）的输出名 = **Go module 名**（导入路径最后一段）= `clash_sing_service(.exe)`，仅用于本地调试。Windows 上被 `.gitignore` 的 `*.exe` 规则忽略；**darwin/linux 上裸名 `clash_sing_service` 不在忽略规则内**（`.gitignore` 只忽略 `.build/`、`dist/`、`*.exe` 等），勿误提交。
 > - `build.sh` 用 `-o clash_sing_helper(.exe)` 显式指定产出名 `clash_sing_helper(.exe)`，是正式发布名，与 `flutter_sing_box/assets/windows/clash_sing_helper.exe` 的 asset 契约对齐。
 > - 两者是同一个程序，名字不同源于 module 名（`clash_sing_service`）与发布产物名（`clash_sing_helper`）相互独立——改 module 名只影响 `go build .` 的产物名，不影响 `build.sh` 发布名；反之亦然。
 
@@ -27,6 +30,10 @@ go build .
 - 用 `-ldflags "-X 'clash_sing_service/interval.Version=${VERSION}'"` 把版本号注入 `interval.Version`（见 `interval/const.go`）。改版本只需改 `build.sh` 顶部的 `VERSION`，不要手改 `const.go`。
 - 发布由 `./build.sh release` **显式触发**（默认 `./build.sh` 只构建不发布）；走 **GitHub**（`gh release create`，仓库 `clash-sing/clash_sing_service`）。前置：本机需安装 `gh` CLI（`winget install --id GitHub.cli` 或 `scoop install gh`）并执行 `gh auth login`——release 段开头有 `command -v gh` 护栏，未装会清晰报错退出。**⚠️ 当前本机尚未安装 `gh`（2026-08-08 验证编译时确认），首次发布前需先补齐。**
 - **Windows 打包用 PowerShell `Compress-Archive`（非 `zip`）**：`build.sh` 打包 Windows 产物时调用 `powershell.exe -NoProfile -Command "Compress-Archive -Path '<file>' -DestinationPath '<zip>' -Force -ErrorAction Stop"`，因为 Windows Git Bash 无 `zip` 命令。`-Path` 传单文件即只存 basename（语义等同 `zip -j`，已验证 zip 内仅 `clash_sing_helper.exe`）；`-Force` 覆盖旧 zip，`-ErrorAction Stop` 确保打包失败时 `set -e` 能中止脚本（darwin/linux 仍用 `tar`）。
+
+## 本地调试前置（不做必踩坑）
+
+仓库根目录的 `helper.json` 是**全空模板**（仅供格式参考）。`go build .` 后直接运行任何子命令会在 `mustReadConfig` 处 panic——`CheckAndSet()` 要求 `execute` / `config` 必须是非空**绝对路径**。本地跑之前必须先把填好的 `helper.json` 放到**可执行文件同目录**（`getDir()` 基于 `os.Executable()` 定位，不是工作目录），`port` 留 0 由服务回写。
 
 ## Architecture — 双重身份
 
@@ -38,9 +45,10 @@ go build .
 | `status` / `version` / `info` | CLI | 只读查询，普通权限 |
 | 无参（`run`） | **服务本体** | `srv.Run()` 阻塞，由服务管理器驱动 `Program.Start/Stop` |
 
-> **CLI 行为有两处反直觉的实现，务必留意**：
-> - **`version` 不原样打印 `interval.Version`**：它把语义版本按 `.` 拆分，每段两位补零，再前缀一个 `1`，得到**纯数字字符串**（`0.0.4` → `1000004`）。这个格式是 `example/upgrade/` 升级脚本做数值比较的基础——改版本号格式会直接破坏升级判定。
+> **CLI 行为有三处反直觉的实现，务必留意**：
+> - **`version` 不原样打印 `interval.Version`**：它把语义版本按 `.` 拆分，每段两位补零，再前缀一个 `1`，得到**纯数字字符串**（`0.0.5` → `1000005`）。这个格式是 `example/upgrade/` 升级脚本做数值比较的基础——改版本号格式会直接破坏升级判定。
 > - **`stop` 不调用服务管理器的 Stop，也不需要管理员权限**：它先 `status()` 判断在运行，再通过 HTTP `POST /shutdown` 让服务**自行关闭**（`interval.ShutdownByAPI()`），规避了 `srv.Stop()` 需要管理员权限的限制。只有 `install`/`uninstall`/`start` 走服务管理器、需要管理员权限。
+> - **`install` 是幂等重装**：先无条件 `srv.Uninstall()`（错误被忽略）再 `Install()` + `Start()`——重复 install 等于卸载重装并立即启动。
 
 ### 运行时数据流（这是阅读单文件看不出的核心机制）
 
@@ -55,6 +63,7 @@ App ──HTTP──▶ helper 服务 (interval.API, 监听 :0 随机端口)
 1. 服务启动时 `API.Start()` 监听 TCP `:0`（**随机端口**），拿到实际端口后写回 `helper.json`。
 2. CLI 侧的 `stop` / `status` 通过 `interval.IsRunningByAPI()` / `ShutdownByAPI()` 读 `helper.json` 里的 port，向 `http://127.0.0.1:<port>` 发请求探测/控制 —— 这是 CLI 与正在运行的服务通信的唯一通道。
 3. 服务端 HTTP 路由：`/start` `/stop` `/restart` `/status` `/shutdown`（详见 `interval/api.go` 和 README）。`/shutdown` 会先停 sing-box 再停服务自身。
+4. sing-box 子进程统一以 `<execute> run -c <config> -D <helper 所在目录>` 启动（见各平台 `newSingboxCMD`）——`-D` 指定 sing-box 工作目录，sing-box 配置里的相对路径资源（rule-set、geosite 等）以此为基准解析，因此这些资源须放在 helper 同目录。
 
 ### 源码结构
 
@@ -102,7 +111,7 @@ App ──HTTP──▶ helper 服务 (interval.API, 监听 :0 随机端口)
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
 
-This project is indexed by GitNexus as **clash_sing_service** (204 symbols, 463 relationships, 20 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
+This project is indexed by GitNexus as **clash_sing_service** (227 symbols, 484 relationships, 20 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
 
 > Index stale? Run `node .gitnexus/run.cjs analyze` from the project root — it auto-selects an available runner. No `.gitnexus/run.cjs` yet? `npx gitnexus analyze` (npm 11 crash → `npm i -g gitnexus`; #1939).
 
