@@ -37,3 +37,14 @@ func stopSingboxCMD(cmd *exec.Cmd) error {
 	}
 	return nil
 }
+
+// postSingboxStart 非 Windows 平台暂无实现：
+// Linux 由 systemd 默认的 KillMode=control-group 在服务重启时回收 cgroup 内残留进程
+func postSingboxStart(cmd *exec.Cmd) error {
+	return nil
+}
+
+// CleanupOrphanSingbox 非 Windows 平台暂无实现，见 postSingboxStart 注释
+func CleanupOrphanSingbox(exePath string) error {
+	return nil
+}

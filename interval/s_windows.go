@@ -5,12 +5,18 @@ package interval
 import (
 	"errors"
 	"fmt"
+	"log"
+	"os"
 	"os/exec"
 	"strconv"
+	"strings"
+	"sync"
 	"syscall"
 	"time"
+	"unsafe"
 
 	"github.com/kardianos/service"
+	"golang.org/x/sys/windows"
 )
 
 func BuildServiceConfig(config Config) *service.Config {
@@ -97,4 +103,109 @@ func forceKill(pid int) error {
 	killCmd := exec.Command("taskkill", "/F", "/T", "/PID", strconv.Itoa(pid))
 	killCmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 	return killCmd.Run()
+}
+
+// ---- issue #19：sing-box 子进程生命周期绑定与残留清理 ----
+
+var (
+	jobOnce sync.Once
+	job     windows.Handle
+	jobErr  error
+)
+
+// newKillOnCloseJob 创建设置 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE 的 Job Object：
+// 最后一个指向它的句柄关闭时，内核自动终止 Job 内全部进程
+func newKillOnCloseJob() (windows.Handle, error) {
+	h, err := windows.CreateJobObject(nil, nil)
+	if err != nil {
+		return 0, fmt.Errorf("CreateJobObject failed: %v", err)
+	}
+	info := windows.JOBOBJECT_EXTENDED_LIMIT_INFORMATION{}
+	info.BasicLimitInformation.LimitFlags = windows.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+	if _, err := windows.SetInformationJobObject(
+		h,
+		windows.JobObjectExtendedLimitInformation,
+		uintptr(unsafe.Pointer(&info)),
+		uint32(unsafe.Sizeof(info)),
+	); err != nil {
+		windows.CloseHandle(h)
+		return 0, fmt.Errorf("SetInformationJobObject failed: %v", err)
+	}
+	return h, nil
+}
+
+// getJobObject 返回随 helper 进程存活的单例 Job Object。
+// 句柄从不显式关闭：helper 因任何原因（崩溃、taskkill /F）退出时，内核关闭其全部句柄，
+// 触发 KILL_ON_JOB_CLOSE，Job 内所有 sing-box 子进程随之终止，不再残留后台占用 TUN 和端口
+func getJobObject() (windows.Handle, error) {
+	jobOnce.Do(func() {
+		job, jobErr = newKillOnCloseJob()
+	})
+	return job, jobErr
+}
+
+// postSingboxStart 把刚启动的 sing-box 子进程加入单例 Job Object（issue #19 主修复）
+func postSingboxStart(cmd *exec.Cmd) error {
+	h, err := getJobObject()
+	if err != nil {
+		return err
+	}
+	// os.Process 不导出内部句柄，按 PID 打开（AssignProcessToJobObject 要求的访问权限）
+	proc, err := windows.OpenProcess(windows.PROCESS_SET_QUOTA|windows.PROCESS_TERMINATE, false, uint32(cmd.Process.Pid))
+	if err != nil {
+		return fmt.Errorf("OpenProcess failed: %v", err)
+	}
+	defer windows.CloseHandle(proc)
+	if err := windows.AssignProcessToJobObject(h, proc); err != nil {
+		return fmt.Errorf("AssignProcessToJobObject failed: %v", err)
+	}
+	return nil
+}
+
+// CleanupOrphanSingbox 按可执行文件完整路径查找并强制结束残留的 sing-box 进程（issue #19 兜底防御），
+// 覆盖旧版本 helper 崩溃遗留、Job 绑定失败等 Job Object 机制失效的场景；
+// 只按完整路径精确匹配，不会误杀用户自建的其它同名 sing-box
+func CleanupOrphanSingbox(exePath string) error {
+	if exePath == "" {
+		return nil
+	}
+	snapshot, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return fmt.Errorf("CreateToolhelp32Snapshot failed: %v", err)
+	}
+	defer windows.CloseHandle(snapshot)
+
+	selfPID := uint32(os.Getpid())
+	var entry windows.ProcessEntry32
+	entry.Size = uint32(unsafe.Sizeof(entry))
+	err = windows.Process32First(snapshot, &entry)
+	for ; err == nil; err = windows.Process32Next(snapshot, &entry) {
+		if entry.ProcessID == selfPID {
+			continue
+		}
+		if !strings.EqualFold(processImagePath(entry.ProcessID), exePath) {
+			continue
+		}
+		if err := forceKill(int(entry.ProcessID)); err != nil {
+			log.Printf("[HELPER WARNING] cleanup orphan sing-box (pid=%d) failed: %v", entry.ProcessID, err)
+		} else {
+			log.Printf("[HELPER] cleanup orphan sing-box (pid=%d) done", entry.ProcessID)
+		}
+	}
+	return nil
+}
+
+// processImagePath 查询进程可执行文件的完整路径；无法打开或查询失败（系统进程等）返回空串
+func processImagePath(pid uint32) string {
+	proc, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+	if err != nil {
+		return ""
+	}
+	defer windows.CloseHandle(proc)
+	var buf [1024]uint16
+	size := uint32(len(buf))
+	if err := windows.QueryFullProcessImageName(proc, 0, &buf[0], &size); err != nil {
+		return ""
+	}
+	return windows.UTF16ToString(buf[:size])
 }

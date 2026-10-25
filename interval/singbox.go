@@ -42,6 +42,11 @@ func (s *singbox) start() error {
 	if err := cmd.Start(); err != nil {
 		return err
 	}
+	// 平台钩子：把子进程生命周期绑定到 helper 进程（Windows 上是 Job Object，见 s_windows.go）。
+	// 绑定失败只告警不中断：代理仍可用，极端残留场景由服务启动时的清理兜底
+	if err := postSingboxStart(cmd); err != nil {
+		log.Println("[HELPER WARNING] post singbox start:", err)
+	}
 	s.cmd = cmd
 	return nil
 }
