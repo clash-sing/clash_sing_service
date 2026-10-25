@@ -2,16 +2,13 @@
 set -e
 
 # Config
-VERSION="0.0.8"
+# 版本号仅用于本地调试构建；正式发版由 CI（.github/workflows/release.yml）从 tag 名注入，勿在此维护
+VERSION="0.0.0"
 
 LDFLAGS="
 -s -w
 -X 'clash_sing_service/interval.Version=${VERSION}'
 "
-
-# 解析参数：默认只构建；"release" 才发布
-DO_RELEASE=false
-[ "${1:-}" = "release" ] && DO_RELEASE=true
 
 echo "Building clash_sing_helper..."
 echo "Version: ${VERSION}"
@@ -78,32 +75,5 @@ echo "Package windows amd64 clash_sing_helper success: 'dist/windows-amd64.zip'"
 env -u PSModulePath powershell.exe -NoProfile -Command "Compress-Archive -Path '.build/windows/arm64/clash_sing_helper.exe' -DestinationPath 'dist/windows-arm64.zip' -Force -ErrorAction Stop"
 echo "Package windows arm64 clash_sing_helper success: 'dist/windows-arm64.zip'"
 
-if [ "$DO_RELEASE" = "true" ]; then
-  echo "================================="
-  echo "Start release"
-
-  # gh 护栏：未安装则清晰报错退出，避免崩在 gh release 那行
-  if ! command -v gh >/dev/null 2>&1; then
-    echo "错误：发布需要 GitHub CLI (gh)，未检测到。请先 winget install --id GitHub.cli 并 gh auth login" >&2
-    exit 1
-  fi
-
-  git tag "v${VERSION}"
-  git push origin "v${VERSION}"
-
-  gh release create "v${VERSION}" \
-    dist/darwin-amd64.tar.gz \
-    dist/darwin-arm64.tar.gz \
-    dist/linux-amd64.tar.gz \
-    dist/linux-arm64.tar.gz \
-    dist/windows-386.zip \
-    dist/windows-amd64.zip \
-    dist/windows-arm64.zip \
-    --title "v${VERSION}" \
-    --notes "[README](https://github.com/clash-sing/clash_sing_service/blob/v${VERSION}/README.md)"
-
-  echo "Finish build clash_sing_helper (released v${VERSION})"
-else
-  echo "================================="
-  echo "产物已生成于 dist/。如需发布：./build.sh release"
-fi
+echo "================================="
+echo "产物已生成于 dist/。正式发版：打 tag 推送（git tag vX.Y.Z && git push origin vX.Y.Z），CI 自动编译并发布 Release"
