@@ -51,6 +51,9 @@ func (s *singbox) start() error {
 	return nil
 }
 
+// stopSingboxProcess 指向平台实现 stopSingboxCMD 的包级变量，测试可替换以模拟各停止路径
+var stopSingboxProcess = stopSingboxCMD
+
 func (s *singbox) stop() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -59,7 +62,7 @@ func (s *singbox) stop() error {
 		return nil
 	}
 	s.cmd = nil
-	if err := stopSingboxCMD(cmd); err != nil {
+	if err := stopSingboxProcess(cmd); err != nil {
 		log.Println("[HELPER WARNING] singbox stop failed:", err)
 	}
 	done := make(chan error, 1)
@@ -70,7 +73,7 @@ func (s *singbox) stop() error {
 	select {
 	case <-done:
 		return nil
-	case <-time.After(5000):
+	case <-time.After(5 * time.Second): // issue #18：曾误写 time.After(5000)（纳秒单位，即 5 微秒）
 		return nil
 	}
 }
