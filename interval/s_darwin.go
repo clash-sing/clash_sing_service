@@ -37,13 +37,14 @@ func stopSingboxCMD(cmd *exec.Cmd) error {
 	return nil
 }
 
-// postSingboxStart 非 Windows 平台暂无实现：
-// macOS 上 helper 崩溃后 sing-box 同样可能残留（launchd 不回收孤儿进程），待后续跟进（issue #19）
+// postSingboxStart macOS 不需要实现：已定 macOS/iOS 走 Apple 原生
+// NetworkExtension + libbox 方案（见 workspace 计划），不使用本 helper 机制，
+// stub 仅为保持 build.sh 的 darwin 交叉编译目标通过
 func postSingboxStart(cmd *exec.Cmd) error {
 	return nil
 }
 
-// CleanupOrphanSingbox 非 Windows 平台暂无实现，见 postSingboxStart 注释
+// CleanupOrphanSingbox 见 postSingboxStart 注释
 func CleanupOrphanSingbox(exePath string) error {
 	return nil
 }
