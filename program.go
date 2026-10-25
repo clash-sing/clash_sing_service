@@ -14,6 +14,10 @@ type Program struct {
 }
 
 func (p *Program) Start(srv service.Service) error {
+	// 服务（含崩溃后自动重启）启动时，先清理上次可能残留的 sing-box 进程（issue #19 兜底防御）
+	if err := interval.CleanupOrphanSingbox(p.config.Execute); err != nil {
+		log.Println("[HELPER WARNING] cleanup orphan singbox:", err)
+	}
 	p.api = interval.NewAPI(srv, p.config)
 	if err := p.api.Start(); err != nil {
 		return err

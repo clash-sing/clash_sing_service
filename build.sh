@@ -2,7 +2,7 @@
 set -e
 
 # Config
-VERSION="0.0.5"
+VERSION="0.0.6"
 
 LDFLAGS="
 -s -w
@@ -67,13 +67,15 @@ echo "Package linux amd64 clash_sing_helper success: 'dist/linux-amd64.zip'"
 tar -C .build/linux/arm64 -czf dist/linux-arm64.tar.gz clash_sing_helper
 echo "Package linux arm64 clash_sing_helper success: 'dist/linux-arm64.zip'"
 
-powershell.exe -NoProfile -Command "Compress-Archive -Path '.build/windows/386/clash_sing_helper.exe' -DestinationPath 'dist/windows-386.zip' -Force -ErrorAction Stop"
+# 打包用 env -u PSModulePath 隔离：父进程若是 pwsh，会继承含 PowerShell 7 模块路径的 PSModulePath，
+# Windows PowerShell 5.1 会先解析到 PS7 版 Microsoft.PowerShell.Archive（不兼容）且失败后不回退，导致 Compress-Archive 不可用
+env -u PSModulePath powershell.exe -NoProfile -Command "Compress-Archive -Path '.build/windows/386/clash_sing_helper.exe' -DestinationPath 'dist/windows-386.zip' -Force -ErrorAction Stop"
 echo "Package windows 386 clash_sing_helper success: 'dist/windows-386.zip'"
 
-powershell.exe -NoProfile -Command "Compress-Archive -Path '.build/windows/amd64/clash_sing_helper.exe' -DestinationPath 'dist/windows-amd64.zip' -Force -ErrorAction Stop"
+env -u PSModulePath powershell.exe -NoProfile -Command "Compress-Archive -Path '.build/windows/amd64/clash_sing_helper.exe' -DestinationPath 'dist/windows-amd64.zip' -Force -ErrorAction Stop"
 echo "Package windows amd64 clash_sing_helper success: 'dist/windows-amd64.zip'"
 
-powershell.exe -NoProfile -Command "Compress-Archive -Path '.build/windows/arm64/clash_sing_helper.exe' -DestinationPath 'dist/windows-arm64.zip' -Force -ErrorAction Stop"
+env -u PSModulePath powershell.exe -NoProfile -Command "Compress-Archive -Path '.build/windows/arm64/clash_sing_helper.exe' -DestinationPath 'dist/windows-arm64.zip' -Force -ErrorAction Stop"
 echo "Package windows arm64 clash_sing_helper success: 'dist/windows-arm64.zip'"
 
 if [ "$DO_RELEASE" = "true" ]; then
