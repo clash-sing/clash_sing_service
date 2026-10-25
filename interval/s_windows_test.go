@@ -162,6 +162,56 @@ func TestPostSingboxStartBindsProcessToJob(t *testing.T) {
 	}
 }
 
+// TestMain 拦截「run」首参：本测试二进制被 newSingboxCMD 当作假 sing-box 拉起时
+// （参数固定为 run -c <config> -D <dir>），休眠常驻模拟内核进程直到被结束
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "run" {
+		time.Sleep(60 * time.Second)
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+// 验证 issue #18 ①：stop() 的外层等待应为 5 秒——
+// 此前误写成 time.After(5000)（纳秒单位，即 5 微秒），强杀路径上不等进程退出就返回
+func TestSingboxStopWaitsForProcessExit(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	dir := t.TempDir()
+	config := &Config{
+		Execute: exe,
+		Config:  filepath.Join(dir, "using_config.json"),
+		dir:     dir,
+	}
+	s, err := newSingbox(config)
+	if err != nil {
+		t.Fatalf("newSingbox: %v", err)
+	}
+	// 先注册后执行（LIFO）：先结束子进程、再关日志句柄，TempDir 才能清理
+	defer s.logger.Close()
+	if err := s.start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	cmd := s.cmd
+	defer killAndWait(cmd)
+
+	// 替换平台停止实现：不结束进程直接返回，模拟「强杀后未确认退出」的路径，
+	// 此时外层等待是 stop() 唯一的兜底
+	orig := stopSingboxProcess
+	stopSingboxProcess = func(*exec.Cmd) error { return nil }
+	defer func() { stopSingboxProcess = orig }()
+
+	started := time.Now()
+	if err := s.stop(); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	if elapsed := time.Since(started); elapsed < 4500*time.Millisecond {
+		t.Fatalf("stop() 仅等待 %v 即返回，外层等待应约为 5 秒", elapsed)
+	}
+}
+
 // jobProcessIdList 对应 Win32 的 JOBOBJECT_BASIC_PROCESS_ID_LIST（x/sys/windows 未提供）
 type jobProcessIdList struct {
 	NumberOfAssignedProcesses uint32
