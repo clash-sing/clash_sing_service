@@ -1,0 +1,59 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*' # 推送 v 开头的 tag 时自动触发
+
+permissions:
+  contents: write # 创建 Release、上传资源需要写权限
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v5
+
+      - name: 安装 Go（版本跟随 go.mod）
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+
+      - name: 校验 tag 版本格式
+        run: |
+          # version 子命令与升级脚本依赖 X.Y.Z 三段纯数字，tag 打错格式直接失败
+          [[ "${GITHUB_REF_NAME#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tag 必须形如 vX.Y.Z"; exit 1; }
+
+      - name: 交叉编译并打包
+        run: |
+          set -euxo pipefail
+          version="${GITHUB_REF_NAME#v}" # v0.1.0 -> 0.1.0，二进制内版本与 tag 天然一致
+          ldflags="-s -w -X clash_sing_service/interval.Version=${version}"
+          mkdir -p dist
+          for target in darwin/amd64 darwin/arm64 linux/amd64 linux/arm64 windows/386 windows/amd64 windows/arm64; do
+            goos="${target%/*}"; goarch="${target#*/}"
+            bin="clash_sing_helper"
+            if [ "$goos" = "windows" ]; then bin="${bin}.exe"; fi
+            CGO_ENABLED=0 GOOS=$goos GOARCH=$goarch \
+              go build -trimpath -ldflags "$ldflags" -o "$bin" .
+            if [ "$goos" = "windows" ]; then
+              zip -j "dist/${goos}-${goarch}.zip" "$bin" # ubuntu 自带 zip；本地 build.sh 用 powershell 只因 Git Bash 无 zip
+            else
+              tar -czf "dist/${goos}-${goarch}.tar.gz" "$bin" # tar.gz 保留可执行权限位
+            fi
+            rm "$bin"
+          done
+
+      - name: 生成 SHA256 校验和
+        working-directory: dist
+        run: sha256sum * > checksums.txt
+
+      - name: 创建 Release 并上传产物
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "$GITHUB_REF_NAME" \
+            --notes "[README](https://github.com/clash-sing/clash_sing_service/blob/${GITHUB_REF_NAME}/README.md)" \
+            || gh release upload "$GITHUB_REF_NAME" dist/* --clobber # Release 已存在（如 job 重跑）时改为覆盖上传
