@@ -3,7 +3,10 @@
 package interval
 
 import (
+	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -46,6 +49,123 @@ func waitFor(cond func() bool, timeout time.Duration) bool {
 	}
 	return false
 }
+
+// ─── 假 sing-box：测试二进制经 TestMain 复用自身模拟内核行为 ───
+
+// fakeConfig 假 sing-box 配置：Die=秒退；Hang=有地址但不监听；
+// clash api 地址采用与生产解析一致的嵌套结构 experimental.clash_api.external_controller
+type fakeConfig struct {
+	Die          bool              `json:"die,omitempty"`
+	Hang         bool              `json:"hang,omitempty"`
+	Experimental *fakeExperimental `json:"experimental,omitempty"`
+}
+
+type fakeExperimental struct {
+	ClashAPI *fakeClashAPI `json:"clash_api,omitempty"`
+}
+
+type fakeClashAPI struct {
+	ExternalController string `json:"external_controller,omitempty"`
+}
+
+// withClashAPI 构造带 clash api 地址的假配置
+func withClashAPI(addr string) fakeConfig {
+	return fakeConfig{Experimental: &fakeExperimental{ClashAPI: &fakeClashAPI{ExternalController: addr}}}
+}
+
+// TestMain 拦截「run」首参：被 newSingboxCMD 拉起时按 -c 配置模拟 sing-box——
+// die → 打印 FATAL 后以退出码 1 结束（模拟配置错误秒退）；
+// external_controller 且非 hang → 监听该地址后常驻（模拟就绪成功）；否则直接常驻
+func TestMain(m *testing.M) {
+	if len(os.Args) > 1 && os.Args[1] == "run" {
+		runFakeSingbox()
+		os.Exit(0)
+	}
+	os.Exit(m.Run())
+}
+
+func runFakeSingbox() {
+	cfgPath := ""
+	for i := 1; i < len(os.Args)-1; i++ {
+		if os.Args[i] == "-c" {
+			cfgPath = os.Args[i+1]
+		}
+	}
+	var cfg fakeConfig
+	if body, err := os.ReadFile(cfgPath); err == nil {
+		_ = json.Unmarshal(body, &cfg)
+	}
+	if cfg.Die {
+		fmt.Println("FATAL: fake start failure")
+		os.Exit(1)
+	}
+	addr := ""
+	if cfg.Experimental != nil && cfg.Experimental.ClashAPI != nil {
+		addr = cfg.Experimental.ClashAPI.ExternalController
+	}
+	if !cfg.Hang && addr != "" {
+		if strings.HasPrefix(addr, ":") {
+			addr = "127.0.0.1" + addr
+		}
+		if ln, err := net.Listen("tcp", addr); err == nil {
+			defer ln.Close()
+		}
+	}
+	time.Sleep(60 * time.Second)
+}
+
+// writeFakeConfig 在 dir 写入假 sing-box 配置并返回路径
+func writeFakeConfig(t *testing.T, dir string, cfg fakeConfig) string {
+	t.Helper()
+	body, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal fake config: %v", err)
+	}
+	path := filepath.Join(dir, "using_config.json")
+	if err := os.WriteFile(path, body, 0644); err != nil {
+		t.Fatalf("write fake config: %v", err)
+	}
+	return path
+}
+
+// freeTCPPort 取一个当前空闲的本地端口（先占后放）
+func freeTCPPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("freeTCPPort: %v", err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
+
+// newFakeSingbox 起一个「监听 clash api 即就绪」的假 sing-box 并完成就绪通过的 start
+func newFakeSingbox(t *testing.T) *singbox {
+	t.Helper()
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	dir := t.TempDir()
+	config := &Config{
+		Execute: exe,
+		Config:  writeFakeConfig(t, dir, withClashAPI(fmt.Sprintf("127.0.0.1:%d", freeTCPPort(t)))),
+		dir:     dir,
+	}
+	s, err := newSingbox(config)
+	if err != nil {
+		t.Fatalf("newSingbox: %v", err)
+	}
+	// LIFO：先结束子进程、再关日志句柄，TempDir 才能清理
+	t.Cleanup(func() { s.logger.Close() })
+	if err := s.start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	return s
+}
+
+// ─── issue #19：Job Object 生命周期绑定 ───
 
 // 验证 issue #19 的修复机制：KILL_ON_JOB_CLOSE 的 Job 句柄关闭后，
 // 内核应自动终止 Job 内全部子进程——等价于 helper 进程崩溃时内核关闭其持有的全部句柄
@@ -163,40 +283,7 @@ func TestPostSingboxStartBindsProcessToJob(t *testing.T) {
 	}
 }
 
-// TestMain 拦截「run」首参：本测试二进制被 newSingboxCMD 当作假 sing-box 拉起时
-// （参数固定为 run -c <config> -D <dir>），休眠常驻模拟内核进程直到被结束
-func TestMain(m *testing.M) {
-	if len(os.Args) > 1 && os.Args[1] == "run" {
-		time.Sleep(60 * time.Second)
-		os.Exit(0)
-	}
-	os.Exit(m.Run())
-}
-
-// newFakeSingbox 起一个假 sing-box（TestMain 拦截 run 参数后常驻休眠）并构建 singbox 实例
-func newFakeSingbox(t *testing.T) *singbox {
-	t.Helper()
-	exe, err := os.Executable()
-	if err != nil {
-		t.Fatalf("os.Executable: %v", err)
-	}
-	dir := t.TempDir()
-	config := &Config{
-		Execute: exe,
-		Config:  filepath.Join(dir, "using_config.json"),
-		dir:     dir,
-	}
-	s, err := newSingbox(config)
-	if err != nil {
-		t.Fatalf("newSingbox: %v", err)
-	}
-	// LIFO：先结束子进程、再关日志句柄，TempDir 才能清理
-	t.Cleanup(func() { s.logger.Close() })
-	if err := s.start(); err != nil {
-		t.Fatalf("start: %v", err)
-	}
-	return s
-}
+// ─── issue #18：停止路径 ───
 
 // 验证 issue #18②：stopSingboxCMD 返回 nil 意味着子进程已确认退出
 func TestStopSingboxCMDConfirmsProcessExit(t *testing.T) {
@@ -205,7 +292,7 @@ func TestStopSingboxCMDConfirmsProcessExit(t *testing.T) {
 		t.Fatalf("os.Executable: %v", err)
 	}
 	dir := t.TempDir()
-	cmd := newSingboxCMD(&Config{Execute: exe, Config: filepath.Join(dir, "using_config.json"), dir: dir})
+	cmd := newSingboxCMD(&Config{Execute: exe, Config: writeFakeConfig(t, dir, fakeConfig{}), dir: dir})
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -215,7 +302,14 @@ func TestStopSingboxCMDConfirmsProcessExit(t *testing.T) {
 		t.Fatalf("假 sing-box(pid=%d)未就绪", pid)
 	}
 
-	if err := stopSingboxCMD(cmd); err != nil {
+	// 与生产一致的 Wait 归属：goroutine 独占 Wait，进程退出后 close(exited)
+	exited := make(chan struct{})
+	go func() {
+		_ = cmd.Wait()
+		close(exited)
+	}()
+
+	if err := stopSingboxCMD(cmd, exited); err != nil {
 		t.Fatalf("stopSingboxCMD: %v", err)
 	}
 	if !waitFor(func() bool { return processImagePath(pid) == "" }, 5*time.Second) {
@@ -229,7 +323,7 @@ func TestSingboxStopKeepsRunningStateOnFailure(t *testing.T) {
 	defer killAndWait(s.cmd)
 
 	orig := stopSingboxProcess
-	stopSingboxProcess = func(*exec.Cmd) error { return errors.New("force kill failed") }
+	stopSingboxProcess = func(*exec.Cmd, <-chan struct{}) error { return errors.New("force kill failed") }
 	defer func() { stopSingboxProcess = orig }()
 
 	if err := s.stop(); err == nil {
@@ -244,14 +338,10 @@ func TestSingboxStopKeepsRunningStateOnFailure(t *testing.T) {
 	}
 }
 
-// 验证 issue #18③ 反向：确认停止后状态清空，可再次启动
+// 验证 issue #18③ 反向：真实停止确认退出后状态清空，可再次启动
 func TestSingboxStopClearsStateOnSuccess(t *testing.T) {
 	s := newFakeSingbox(t)
 	defer killAndWait(s.cmd)
-
-	orig := stopSingboxProcess
-	stopSingboxProcess = func(*exec.Cmd) error { return nil }
-	defer func() { stopSingboxProcess = orig }()
 
 	if err := s.stop(); err != nil {
 		t.Fatalf("stop: %v", err)
@@ -263,6 +353,100 @@ func TestSingboxStopClearsStateOnSuccess(t *testing.T) {
 		t.Fatalf("停止后应能再次启动: %v", err)
 	}
 	defer killAndWait(s.cmd) // 第二个假 sing-box
+}
+
+// ─── issue #17：启动假成功与运行期退出感知 ───
+
+// 验证 issue #17①②：内核秒退时 start 返回带真实原因的错误，状态如实为 stopped
+func TestSingboxStartFailsWhenCoreExitsImmediately(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	dir := t.TempDir()
+	config := &Config{
+		Execute: exe,
+		Config:  writeFakeConfig(t, dir, fakeConfig{Die: true}),
+		dir:     dir,
+	}
+	s, err := newSingbox(config)
+	if err != nil {
+		t.Fatalf("newSingbox: %v", err)
+	}
+	t.Cleanup(func() { s.logger.Close() })
+
+	err = s.start()
+	if err == nil {
+		t.Fatal("内核秒退时 start() 应返回错误（此前拉起即报成功）")
+	}
+	if s.isRunning() {
+		t.Fatal("内核秒退后状态应如实为 stopped")
+	}
+	// 错误应透出 sing-box 的真实输出，供 App 展示失败原因
+	if !strings.Contains(err.Error(), "FATAL: fake start failure") {
+		t.Fatalf("错误应包含内核输出，实际: %v", err)
+	}
+}
+
+// 验证 issue #17②：clash api 可连（就绪）后 start 才返回成功
+func TestSingboxStartSucceedsWhenClashAPIReady(t *testing.T) {
+	s := newFakeSingbox(t) // newFakeSingbox 内的 start 已含就绪门禁
+	defer killAndWait(s.cmd)
+	if !s.isRunning() {
+		t.Fatal("就绪启动后应处于运行状态")
+	}
+}
+
+// 验证 issue #17②：进程活着但 clash api 迟迟不可连 → 超时返回失败并清理
+func TestSingboxStartFailsWhenClashAPINotReachable(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	dir := t.TempDir()
+	hangCfg := withClashAPI(fmt.Sprintf("127.0.0.1:%d", freeTCPPort(t)))
+	hangCfg.Hang = true
+	config := &Config{
+		Execute: exe,
+		Config:  writeFakeConfig(t, dir, hangCfg),
+		dir:     dir,
+	}
+	s, err := newSingbox(config)
+	if err != nil {
+		t.Fatalf("newSingbox: %v", err)
+	}
+	t.Cleanup(func() { s.logger.Close() })
+
+	// 缩短就绪超时，避免测试跑满生产默认的 10 秒
+	orig := readyProbeTimeout
+	readyProbeTimeout = time.Second
+	defer func() { readyProbeTimeout = orig }()
+
+	err = s.start()
+	if err == nil {
+		t.Fatal("clash api 不可连时 start() 应超时失败")
+	}
+	if !strings.Contains(err.Error(), "clash api") {
+		t.Fatalf("错误应指明就绪探测超时: %v", err)
+	}
+	if s.isRunning() {
+		t.Fatal("超时失败后状态应如实为 stopped")
+	}
+}
+
+// 验证 issue #17①③：运行中崩溃后 watcher 如实清空状态（/status 不再谎报 running）
+func TestSingboxStatusReflectsUnexpectedExit(t *testing.T) {
+	s := newFakeSingbox(t)
+	cmd := s.cmd
+	defer killAndWait(cmd) // 断言失败时兜底回收
+
+	// 模拟内核运行中崩溃
+	if err := cmd.Process.Kill(); err != nil {
+		t.Fatalf("kill: %v", err)
+	}
+	if !waitFor(func() bool { return !s.isRunning() }, 5*time.Second) {
+		t.Fatal("内核崩溃后状态应变为 stopped（watcher 清空 s.cmd）")
+	}
 }
 
 // jobProcessIdList 对应 Win32 的 JOBOBJECT_BASIC_PROCESS_ID_LIST（x/sys/windows 未提供）

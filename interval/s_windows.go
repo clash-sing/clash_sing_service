@@ -65,33 +65,27 @@ func newSingboxCMD(config *Config) *exec.Cmd {
 	return cmd
 }
 
-// stopSingboxCMD 停止 sing-box 子进程并等待其真正退出。
-// cmd.Wait() 只由本函数内的一个 goroutine 调用（issue #18②，此前 stop() 外层还会再 Wait 一次）；
-// 任何路径都以确认退出为成功条件，全部失败时返回错误（issue #18③）
-func stopSingboxCMD(cmd *exec.Cmd) error {
+// stopSingboxCMD 向子进程送达终止信号并等待运行期 watcher 的退出信号（exited）。
+// cmd.Wait() 的归属在 singbox.watch（issue #17①/#18②），本函数只负责信号与等待确认；
+// 任何路径都以确认退出为成功，全部失败时返回错误（issue #18③）
+func stopSingboxCMD(cmd *exec.Cmd, exited <-chan struct{}) error {
 	pid := cmd.Process.Pid
-	done := make(chan error, 1)
-	go func() {
-		done <- cmd.Wait()
-	}()
-
-	// 先优雅停止；CTRL_BREAK 发送失败（如进程已自行退出）则直接强杀并确认
 	if err := sendCtrlBreak(pid); err != nil {
-		return terminateAndWait(pid, done)
+		return forceKillAndWait(pid, exited)
 	}
 	select {
-	case <-done:
+	case <-exited:
 		return nil
 	case <-time.After(5 * time.Second):
 		// 优雅停止超时，强杀并确认退出
-		return terminateAndWait(pid, done)
+		return forceKillAndWait(pid, exited)
 	}
 }
 
-// terminateAndWait 强杀子进程并等待其退出信号，确认退出才算成功
-func terminateAndWait(pid int, done chan error) error {
+// forceKillAndWait 强杀子进程并等待退出信号，确认退出才算成功
+func forceKillAndWait(pid int, exited <-chan struct{}) error {
 	select {
-	case <-done:
+	case <-exited:
 		return nil // 进程已退出（如自行崩溃），无需强杀
 	default:
 	}
@@ -99,7 +93,7 @@ func terminateAndWait(pid int, done chan error) error {
 		return fmt.Errorf("force kill pid=%d failed: %v", pid, err)
 	}
 	select {
-	case <-done:
+	case <-exited:
 		return nil
 	case <-time.After(5 * time.Second):
 		return fmt.Errorf("pid=%d force killed but not exited within 5s", pid)
