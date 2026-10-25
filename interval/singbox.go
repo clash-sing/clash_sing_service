@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sync"
-	"time"
 )
 
 type singbox struct {
@@ -61,21 +60,15 @@ func (s *singbox) stop() error {
 	if cmd == nil {
 		return nil
 	}
-	s.cmd = nil
 	if err := stopSingboxProcess(cmd); err != nil {
+		// issue #18③：停止失败保留运行状态并上报错误，不谎报已停止。
+		// 等待退出与进程收尸由平台实现独占负责（issue #18②），此处不再 Wait；
+		// 兜底：helper 进程退出时 Job Object 会结束残留内核（#19）
 		log.Println("[HELPER WARNING] singbox stop failed:", err)
+		return err
 	}
-	done := make(chan error, 1)
-	go func() {
-		done <- cmd.Wait()
-	}()
-
-	select {
-	case <-done:
-		return nil
-	case <-time.After(5 * time.Second): // issue #18：曾误写 time.After(5000)（纳秒单位，即 5 微秒）
-		return nil
-	}
+	s.cmd = nil
+	return nil
 }
 
 func (s *singbox) isRunning() bool {
@@ -87,7 +80,9 @@ func (s *singbox) isRunning() bool {
 func (s *singbox) restart() error {
 	if s.isRunning() {
 		if err := s.stop(); err != nil {
-			log.Println("[HELPER WARNING] singbox restart:", err)
+			// 旧进程未确认退出，不能抢跑新进程去抢 TUN/端口（issue #18）
+			log.Println("[HELPER WARNING] singbox restart stop failed:", err)
+			return err
 		}
 	}
 	return s.start()
