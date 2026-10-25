@@ -3,6 +3,7 @@
 package interval
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -172,9 +173,9 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// 验证 issue #18 ①：stop() 的外层等待应为 5 秒——
-// 此前误写成 time.After(5000)（纳秒单位，即 5 微秒），强杀路径上不等进程退出就返回
-func TestSingboxStopWaitsForProcessExit(t *testing.T) {
+// newFakeSingbox 起一个假 sing-box（TestMain 拦截 run 参数后常驻休眠）并构建 singbox 实例
+func newFakeSingbox(t *testing.T) *singbox {
+	t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
@@ -189,27 +190,79 @@ func TestSingboxStopWaitsForProcessExit(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newSingbox: %v", err)
 	}
-	// 先注册后执行（LIFO）：先结束子进程、再关日志句柄，TempDir 才能清理
-	defer s.logger.Close()
+	// LIFO：先结束子进程、再关日志句柄，TempDir 才能清理
+	t.Cleanup(func() { s.logger.Close() })
 	if err := s.start(); err != nil {
 		t.Fatalf("start: %v", err)
 	}
-	cmd := s.cmd
-	defer killAndWait(cmd)
+	return s
+}
 
-	// 替换平台停止实现：不结束进程直接返回，模拟「强杀后未确认退出」的路径，
-	// 此时外层等待是 stop() 唯一的兜底
+// 验证 issue #18②：stopSingboxCMD 返回 nil 意味着子进程已确认退出
+func TestStopSingboxCMDConfirmsProcessExit(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	dir := t.TempDir()
+	cmd := newSingboxCMD(&Config{Execute: exe, Config: filepath.Join(dir, "using_config.json"), dir: dir})
+	if err := cmd.Start(); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	defer killAndWait(cmd)
+	pid := uint32(cmd.Process.Pid)
+	if !waitFor(func() bool { return processImagePath(pid) != "" }, 10*time.Second) {
+		t.Fatalf("假 sing-box(pid=%d)未就绪", pid)
+	}
+
+	if err := stopSingboxCMD(cmd); err != nil {
+		t.Fatalf("stopSingboxCMD: %v", err)
+	}
+	if !waitFor(func() bool { return processImagePath(pid) == "" }, 5*time.Second) {
+		t.Fatalf("stopSingboxCMD 返回 nil 后进程(pid=%d)仍存活", pid)
+	}
+}
+
+// 验证 issue #18③：停止失败时保留运行状态、返回错误，不谎报已停止
+func TestSingboxStopKeepsRunningStateOnFailure(t *testing.T) {
+	s := newFakeSingbox(t)
+	defer killAndWait(s.cmd)
+
+	orig := stopSingboxProcess
+	stopSingboxProcess = func(*exec.Cmd) error { return errors.New("force kill failed") }
+	defer func() { stopSingboxProcess = orig }()
+
+	if err := s.stop(); err == nil {
+		t.Fatal("停止失败时 stop() 应返回错误")
+	}
+	if !s.isRunning() {
+		t.Fatal("停止失败后应保留运行状态（s.cmd 不清空）")
+	}
+	// 旧进程未确认退出前不允许抢跑新进程
+	if err := s.start(); err == nil {
+		t.Fatal("停止失败后 start() 应被拒绝")
+	}
+}
+
+// 验证 issue #18③ 反向：确认停止后状态清空，可再次启动
+func TestSingboxStopClearsStateOnSuccess(t *testing.T) {
+	s := newFakeSingbox(t)
+	defer killAndWait(s.cmd)
+
 	orig := stopSingboxProcess
 	stopSingboxProcess = func(*exec.Cmd) error { return nil }
 	defer func() { stopSingboxProcess = orig }()
 
-	started := time.Now()
 	if err := s.stop(); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
-	if elapsed := time.Since(started); elapsed < 4500*time.Millisecond {
-		t.Fatalf("stop() 仅等待 %v 即返回，外层等待应约为 5 秒", elapsed)
+	if s.isRunning() {
+		t.Fatal("确认停止后应清空运行状态")
 	}
+	if err := s.start(); err != nil {
+		t.Fatalf("停止后应能再次启动: %v", err)
+	}
+	defer killAndWait(s.cmd) // 第二个假 sing-box
 }
 
 // jobProcessIdList 对应 Win32 的 JOBOBJECT_BASIC_PROCESS_ID_LIST（x/sys/windows 未提供）

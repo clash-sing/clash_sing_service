@@ -61,7 +61,8 @@ func (a *API) Stop() error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if err := a.singbox.stop(); err != nil {
-		return err
+		// 服务关停不因内核停止失败而中止：helper 进程退出后 Job Object 会兜底结束内核（#19）
+		log.Println("[HELPER WARNING] api stop singbox failed:", err)
 	}
 	if a.server != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
