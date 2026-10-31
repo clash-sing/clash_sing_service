@@ -29,7 +29,8 @@ func IsAccessDeniedError(err error) bool {
 }
 
 func newSingboxCMD(config *Config) *exec.Cmd {
-	args := []string{"run", "-c", config.Config, "-D", config.dir}
+	// --disable-color（issue #22）：禁用日志 ANSI 颜色码，与 Windows 版保持一致
+	args := []string{"run", "-c", config.Config, "-D", config.dir, "--disable-color"}
 	return exec.Command(config.Execute, args...)
 }
 
