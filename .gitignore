@@ -37,5 +37,11 @@ go.work.sum
 /.build
 /dist
 *.log
-.claude/settings.local.json
 node_modules/
+
+# Claude Code / GitNexus 个人本地配置(仅部分成员使用,不入库)
+/.claude/skills/gitnexus/
+/.claude/settings.local.json
+/.gitnexusrc
+/CLAUDE.local.md
+
