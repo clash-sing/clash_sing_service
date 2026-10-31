@@ -1,9 +1,10 @@
 package main
 
 import (
+	"clash_sing_service/interval"
 	"flag"
 	"fmt"
-	"clash_sing_service/interval"
+	"io"
 	"log"
 	"os"
 	"path/filepath"
@@ -37,12 +38,19 @@ func getStdLogger() (*os.File, error) {
 	return os.Stdout, nil
 }
 
-func getFileLogger(config *interval.Config) (*os.File, error) {
-	return os.OpenFile(
+// getFileLogger 打开 .helper.log 并返回两个视图：裸句柄 f（供 os.Stdout/os.Stderr
+// 重定向——类型必须是 *os.File）与封顶包装 w（供 log.SetOutput——log 包是大头写入路径）。
+// 构造封顶包装时会顺带重建存量超限文件（如历史遗留的几十 MB 旧日志）
+func getFileLogger(config *interval.Config) (*os.File, io.Writer, error) {
+	f, err := os.OpenFile(
 		filepath.Join(config.GetDir(), ".helper.log"),
 		os.O_CREATE|os.O_WRONLY|os.O_APPEND,
 		0644,
 	)
+	if err != nil {
+		return nil, nil, err
+	}
+	return f, interval.NewCappedWriter(f), nil
 }
 
 func main() {
@@ -121,7 +129,7 @@ func info() string {
 }
 
 func status() string {
-	srv, err := newService(mustReadConfig(), nil)
+	srv, err := newService(mustReadConfig(), nil, nil)
 	if err != nil {
 		return "error"
 	}
@@ -152,11 +160,11 @@ func status() string {
 
 func install() error {
 	config := mustReadConfig()
-	logger, err := getFileLogger(config)
+	logger, logOut, err := getFileLogger(config)
 	if err != nil {
 		return err
 	}
-	srv, err := newService(mustReadConfig(), logger)
+	srv, err := newService(mustReadConfig(), logger, logOut)
 	if err != nil {
 		return err
 	}
@@ -174,11 +182,11 @@ func install() error {
 
 func uninstall() error {
 	config := mustReadConfig()
-	logger, err := getFileLogger(config)
+	logger, logOut, err := getFileLogger(config)
 	if err != nil {
 		return err
 	}
-	srv, err := newService(mustReadConfig(), logger)
+	srv, err := newService(mustReadConfig(), logger, logOut)
 	if err != nil {
 		return err
 	}
@@ -195,11 +203,11 @@ func uninstall() error {
 
 func start() error {
 	config := mustReadConfig()
-	logger, err := getFileLogger(config)
+	logger, logOut, err := getFileLogger(config)
 	if err != nil {
 		return err
 	}
-	srv, err := newService(mustReadConfig(), logger)
+	srv, err := newService(mustReadConfig(), logger, logOut)
 	if err != nil {
 		return err
 	}
@@ -226,11 +234,11 @@ func stop() error {
 
 func run() error {
 	config := mustReadConfig()
-	logger, err := getFileLogger(config)
+	logger, logOut, err := getFileLogger(config)
 	if err != nil {
 		return err
 	}
-	srv, err := newService(mustReadConfig(), logger)
+	srv, err := newService(mustReadConfig(), logger, logOut)
 	if err != nil {
 		return err
 	}

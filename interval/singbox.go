@@ -76,12 +76,15 @@ func summarizeTail(output string) string {
 }
 
 type singbox struct {
-	mu      sync.Mutex
-	cmd     *exec.Cmd
-	config  *Config
-	logger  *os.File
-	tail    *tailWriter
-	exited  chan struct{}
+	mu     sync.Mutex
+	cmd    *exec.Cmd
+	config *Config
+	// logger 持有 .helper-sing-box.log 的 O_APPEND 句柄；logW 是它的封顶包装，
+	// 子进程输出实际写入路径（见 start 的 MultiWriter）
+	logger *os.File
+	logW   *CappedWriter
+	tail   *tailWriter
+	exited chan struct{}
 	waitErr error
 }
 
@@ -94,7 +97,12 @@ func newSingbox(config *Config) (*singbox, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &singbox{config: config, logger: logger, tail: &tailWriter{}}
+	s := &singbox{
+		config: config,
+		logger: logger,
+		logW:   NewCappedWriter(logger),
+		tail:   &tailWriter{},
+	}
 	return s, nil
 }
 
@@ -150,7 +158,10 @@ func (s *singbox) start() error {
 		return err
 	}
 	cmd := newSingboxCMD(s.config)
-	cmd.Stdout = io.MultiWriter(s.logger, s.tail)
+	// 子进程 stdout/stderr 经封顶包装写入日志文件（超 10MB 重建保留最近 2MB），
+	// 同时留痕内存尾部供失败摘要；exec 因 MultiWriter 非 *os.File 会建管道经本进程转发，
+	// 全部字节都过这里的 Go 代码，封顶因此可精确生效
+	cmd.Stdout = io.MultiWriter(s.logW, s.tail)
 	cmd.Stderr = cmd.Stdout
 	if err := cmd.Start(); err != nil {
 		s.mu.Unlock()
