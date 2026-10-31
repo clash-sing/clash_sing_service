@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -43,6 +44,35 @@ func (w *tailWriter) snapshot() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	return string(w.buf)
+}
+
+// ansiColorRegex 匹配终端 SGR 颜色转义序列（如 ESC[31m / ESC[0m）。
+// sing-box 日志默认带颜色码，即使输出到管道也不例外（issue #22）
+var ansiColorRegex = regexp.MustCompile(`\x1b\[[0-9;]*m`)
+
+// summarizeTail 把 tailWriter 留存的子进程原始输出压成给用户看的一行错误摘要（issue #22）：
+// 先剥掉 ANSI 颜色码，再取最后一条 FATAL 行（无则最后一条 ERROR 行）；两者皆无时回退为
+// 剥码后的完整输出。完整原始输出由 watch() 记入 .helper.log 与 .helper-sing-box.log，不在此丢弃。
+// 级别匹配用行首前缀而非精确格式，兼容真实内核的 "FATAL[0000] " 与假内核的 "FATAL: " 两种写法
+func summarizeTail(output string) string {
+	clean := ansiColorRegex.ReplaceAllString(output, "")
+	var lastFatal, lastError string
+	for _, line := range strings.Split(clean, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "FATAL"):
+			lastFatal = line
+		case strings.HasPrefix(line, "ERROR"):
+			lastError = line
+		}
+	}
+	if lastFatal != "" {
+		return lastFatal
+	}
+	if lastError != "" {
+		return lastError
+	}
+	return strings.TrimSpace(clean)
 }
 
 type singbox struct {
@@ -96,12 +126,14 @@ func (s *singbox) watch(cmd *exec.Cmd, exited chan struct{}) {
 	}
 }
 
-// exitError 组装进程退出错误（退出错误 + 最近输出），供 start 失败原因透出给 App
+// exitError 组装进程退出错误（退出错误 + 输出摘要），供 start 失败原因透出给 App。
+// 摘要只取最后一条 FATAL/ERROR 行并剥掉 ANSI 颜色码（issue #22：此前 4KB 原始输出
+// 连同终端颜色码原样透出，App SnackBar 显示一段夹着乱码控制字符的英文日志）
 func (s *singbox) exitError() error {
 	s.mu.Lock()
 	err := s.waitErr
 	s.mu.Unlock()
-	return fmt.Errorf("sing-box exited: %v; recent output: %s", err, s.tail.snapshot())
+	return fmt.Errorf("sing-box exited: %v; recent output: %s", err, summarizeTail(s.tail.snapshot()))
 }
 
 func (s *singbox) start() error {

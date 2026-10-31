@@ -576,3 +576,23 @@ func jobContainsPID(t *testing.T, job windows.Handle, pid int) bool {
 	}
 	return false
 }
+
+// 验证 issue #22：拉起 sing-box 须带 --disable-color，
+// 否则内核写管道的日志带 ANSI 颜色码，随错误透出时 App 端显示乱码控制字符
+func TestNewSingboxCMDIncludesDisableColor(t *testing.T) {
+	cmd := newSingboxCMD(&Config{Config: `C:\fake\config.json`, dir: `C:\fake`})
+	found := false
+	for _, arg := range cmd.Args {
+		if arg == "--disable-color" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("sing-box 启动参数应包含 --disable-color，实际: %v", cmd.Args)
+	}
+	// 首参仍是 run：TestMain 的假 sing-box 拦截依赖此约定
+	if cmd.Args[1] != "run" {
+		t.Fatalf("首参应保持为 run（假 sing-box 依赖），实际: %v", cmd.Args[1])
+	}
+}
