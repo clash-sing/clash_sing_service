@@ -19,6 +19,14 @@ func (p *Program) Start(srv service.Service) error {
 	if err := interval.CleanupOrphanSingbox(p.config.Execute); err != nil {
 		log.Println("[HELPER WARNING] cleanup orphan singbox:", err)
 	}
+	// 清理 helper 自身的遗留 .old 副本（App 更新时重命名降级的产物）。
+	// 此处覆盖所有服务启动路径（restart/start/install/开机自启/故障拉起），
+	// 且旧服务进程此时必已退出、文件已解锁，正常路径下删除必成功。
+	if exe, err := os.Executable(); err == nil {
+		if err := interval.CleanupStaleOldFile(exe); err != nil {
+			log.Println("[HELPER WARNING] cleanup stale .old:", err)
+		}
+	}
 	p.api = interval.NewAPI(srv, p.config)
 	if err := p.api.Start(); err != nil {
 		return err

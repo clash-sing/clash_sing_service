@@ -22,6 +22,7 @@ var (
 	uninstallCmd *flag.FlagSet
 	startCmd     *flag.FlagSet
 	stopCmd      *flag.FlagSet
+	restartCmd   *flag.FlagSet
 )
 
 func init() {
@@ -32,6 +33,7 @@ func init() {
 	uninstallCmd = flag.NewFlagSet("uninstall", flag.ExitOnError)
 	startCmd = flag.NewFlagSet("start", flag.ExitOnError)
 	stopCmd = flag.NewFlagSet("stop", flag.ExitOnError)
+	restartCmd = flag.NewFlagSet("restart", flag.ExitOnError)
 }
 
 func getStdLogger() (*os.File, error) {
@@ -91,6 +93,13 @@ func main() {
 			panic(err)
 		}
 		if err := start(); err != nil {
+			panic(err)
+		}
+	case "restart":
+		if err := restartCmd.Parse(os.Args[2:]); err != nil {
+			panic(err)
+		}
+		if err := restart(); err != nil {
 			panic(err)
 		}
 	case "stop":
@@ -216,6 +225,37 @@ func start() error {
 		return err
 	}
 	log.Println("Helper start finish")
+	return nil
+}
+
+// restart 幂等重启系统服务：服务 running 时先经 SCM 同步停止（阻塞等待真正
+// stopped），随后启动——供 App 侧在 helper 更新落盘后使新版无感生效。
+// 提权子命令（与 install/uninstall/start 同级权限要求）。服务当前非 running
+// （stopped 等）时跳过停止直接启动；任一步失败返回错误。
+func restart() error {
+	config := mustReadConfig()
+	logger, logOut, err := getFileLogger(config)
+	if err != nil {
+		return err
+	}
+	srv, err := newService(mustReadConfig(), logger, logOut)
+	if err != nil {
+		return err
+	}
+	if status, err := srv.Status(); err == nil && status == service.StatusRunning {
+		if err := srv.Stop(); err != nil {
+			log.Println("Helper restart do stop failed:", err)
+			return err
+		}
+	} else if err != nil {
+		// 提权上下文下 SCM 查询不应失败；仅记日志，交由随后的 Start 如实报错
+		log.Println("Helper restart query status failed:", err)
+	}
+	if err := srv.Start(); err != nil {
+		log.Println("Helper restart do start failed:", err)
+		return err
+	}
+	log.Println("Helper restart finish")
 	return nil
 }
 
