@@ -110,6 +110,14 @@ func main() {
 			panic(err)
 		}
 	default:
+		if cmd != "" {
+			// 未知子命令一律拒绝：空参是 SCM 启动服务本体的唯一合法入口。
+			// 若误入 run()，旧版二进制收到新子命令（如 restart）会以服务本体
+			// 身份在提权上下文流浪——清理孤儿 sing-box、改写 helper.json 端口、
+			// 永久挂起，把升级误打包放大为服务劫持。
+			fmt.Fprintf(os.Stderr, "未知子命令: %s\n", cmd)
+			os.Exit(1)
+		}
 		if err := run(); err != nil {
 			panic(err)
 		}
