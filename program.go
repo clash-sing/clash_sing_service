@@ -2,6 +2,7 @@ package main
 
 import (
 	"clash_sing_service/interval"
+	"io"
 	"log"
 	"os"
 
@@ -35,20 +36,27 @@ func (p *Program) Stop(srv service.Service) error {
 	}
 	return nil
 }
-func (p *Program) initLogger(logger *os.File) error {
-	if logger != nil {
-		os.Stderr = logger
-		os.Stdout = logger
-		log.SetOutput(logger)
+// initLogger 把服务进程的 stdout/stderr/log 输出重定向到 .helper.log：
+// stdout/stderr 只能绑裸句柄（类型是 *os.File），log 包走封顶包装（写入大头），
+// 两条路径合起来保证文件不超过 10 MB（裸句柄路径量小，由下次打开时的存量重建兜底）
+func (p *Program) initLogger(f *os.File, logOut io.Writer) error {
+	if f != nil {
+		os.Stderr = f
+		os.Stdout = f
+		if logOut != nil {
+			log.SetOutput(logOut)
+		} else {
+			log.SetOutput(f)
+		}
 	}
 	return nil
 }
 
-func newService(config *interval.Config, logger *os.File) (service.Service, error) {
+func newService(config *interval.Config, f *os.File, logOut io.Writer) (service.Service, error) {
 	prg := &Program{
 		config: config,
 	}
-	if err := prg.initLogger(logger); err != nil {
+	if err := prg.initLogger(f, logOut); err != nil {
 		return nil, err
 	}
 	cfg := interval.BuildServiceConfig(*config)

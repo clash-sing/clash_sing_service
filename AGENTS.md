@@ -97,6 +97,7 @@ App ──HTTP──▶ helper 服务 (interval.API, 监听 :0 随机端口)
 | `interval/config.go` | `helper.json` 读写 + 校验（`execute`/`config` 必须绝对路径）；HTTP 探测辅助 |
 | `interval/api.go` | HTTP API server，随机端口监听 + 端口回写 |
 | `interval/singbox.go` | sing-box 子进程生命周期：watcher 独占 Wait、就绪门禁 `waitReady`、`tailWriter` 输出留痕、start/stop/restart/isRunning |
+| `interval/logcap.go` | `CappedWriter` 日志封顶：O_APPEND 追加超过 10 MB 时重建文件只保留最近 2 MB，两个运行时日志共用（`interval/logcap_test.go` 覆盖重建/存量收缩/并发/多进程校准） |
 | `interval/s_{windows,darwin,linux}.go` | 平台相关：`BuildServiceConfig`（服务注册参数）+ sing-box 进程启停实现 + `postSingboxStart`/`CleanupOrphanSingbox` 平台钩子（仅 Windows 实装） |
 | `interval/s_windows_test.go` | #17/#18/#19 回归测试；`TestMain` 复用测试二进制充当假 sing-box |
 | `interval/const.go` | `Version` 变量（构建时注入） |
@@ -108,7 +109,8 @@ App ──HTTP──▶ helper 服务 (interval.API, 监听 :0 随机端口)
 - **Windows sing-box 进程停止**（`s_windows.go`）：启动用 `CREATE_NEW_CONSOLE | HideWindow`；停止优先向子进程发 `CTRL_BREAK_EVENT`（`AttachConsole` + `GenerateConsoleCtrlEvent`），5 秒超时降级为 `taskkill /F /T`。
 - **Windows 服务配置**：`StartType=automatic`、`OnFailure=restart`、`RunAs=LocalSystem`、`Interactive=true`。
 - **macOS / Linux 服务配置**（与 Windows 不同，跨平台改动时注意）：macOS launchd 用 `RunAtLoad=true`、`UserService=false`；Linux systemd 用 `Restart=always`、`User=root`、`RunAs=root`。两者 `IsAccessDeniedError` 恒返回 `false`（仅 Windows 有意义），sing-box 进程停止统一用 `os.Interrupt` 信号，失败再 `Kill()`。
-- **运行时日志**（写入可执行文件同目录，调试必看）：`.helper.log`（CLI / 服务自身日志——`program.go` 的 `initLogger` 把 stdout/stderr/log 全部重定向到此文件）、`.helper-sing-box.log`（sing-box 子进程的 stdout/stderr，由 `singbox.go` 捕获）。
+- **运行时日志**（写入可执行文件同目录，调试必看）：`.helper.log`（CLI / 服务自身日志——`program.go` 的 `initLogger` 把 stdout/stderr/log 全部重定向到此文件）、`.helper-sing-box.log`（sing-box 子进程的 stdout/stderr，由 `singbox.go` 捕获）。两者均由 `CappedWriter`（`interval/logcap.go`）封顶：超过 10 MB 重建为只保留最近 2 MB（依据实测重度使用日约 4~14 MB/天），存量超限文件（如历史遗留的几十 MB 日志）在打开时立即重建；上限是代码常量，暂不入 `helper.json`（将来 App 需要时可无损加字段——Go 解析未知字段双向兼容）。
+- **Windows O_APPEND 句柄不能 Truncate**（`logcap.go` 踩过）：Go 在 Windows 给 `O_APPEND` 句柄的访问权只有 `FILE_APPEND_DATA`、不含 `FILE_WRITE_DATA`，`File.Truncate` 报 Access is denied 且静默失败；截断必须另开 `O_WRONLY|O_TRUNC` 句柄（打开即截断）。
 - `IsAccessDeniedError` 用于 `status` 命令把"非管理员查询被拒"解释为 `stopped`，避免误报。
 
 ## 配置文件 helper.json
