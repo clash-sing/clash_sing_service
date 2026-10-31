@@ -68,8 +68,12 @@ func newSingbox(config *Config) (*singbox, error) {
 	return s, nil
 }
 
-// readyProbeTimeout 就绪探测（clash api 拨号）总超时；包级变量便于测试缩短
-var readyProbeTimeout = 10 * time.Second
+// readyWaitTimeout 启动结果观察窗口（issue #21 语义修正：不再是「拨号超时」）：
+// 窗口内进程退出 → 失败；clash api 可拨通 → 提前成功；窗口结束仍存活 → 同样成功（启动中）。
+// sing-box 的 clash api 在启动最后阶段才监听（前置同步下载面板/规则集，弱网下远超窗口），
+// 「起不来」的常见形态（配置错误/端口冲突/TUN 失败）都会表现为进程自行退出，由 watcher 捕获，
+// 因此等待窗口只需覆盖「秒退类失败的曝光时间」。包级变量便于测试缩短
+var readyWaitTimeout = 2 * time.Second
 
 // stopSingboxProcess 指向平台实现 stopSingboxCMD 的包级变量，测试可替换以模拟各停止路径
 var stopSingboxProcess = stopSingboxCMD
@@ -107,6 +111,12 @@ func (s *singbox) start() error {
 		return errors.New("singbox is running")
 	}
 	s.tail.reset()
+	// clash api 端口预检（issue #21②）：端口被其它程序占用时，就绪拨号会拨到占用者身上误报成功，
+	// 而 sing-box 要到启动最后阶段才发现冲突退出；拉起前试监听可立即给出明确错误
+	if err := preflightClashAPIPort(s.config.Config); err != nil {
+		s.mu.Unlock()
+		return err
+	}
 	cmd := newSingboxCMD(s.config)
 	cmd.Stdout = io.MultiWriter(s.logger, s.tail)
 	cmd.Stderr = cmd.Stdout
@@ -125,10 +135,11 @@ func (s *singbox) start() error {
 	s.mu.Unlock()
 	go s.watch(cmd, exited)
 
-	// 就绪门禁（issue #17②）：此前拉起即报成功，配置错误秒退时 App 仍显示已连接。
-	// 未就绪/秒退/超时都返回带真实原因的错误，并清理半启动进程
+	// 就绪门禁（issue #17② + #21 修正）：start 返回失败 = 等待期间进程退出（带真实原因）。
+	// 窗口结束仍存活按「启动中」成功返回——弱网首连时面板/规则集下载会把 clash api listen
+	// 推迟到远超窗口，此时进程是健康的，杀掉会导致重连死循环；后续若真的退出由插件存活轮询兜底
 	if err := s.waitReady(exited); err != nil {
-		_ = s.stop()
+		_ = s.stop() // 此路径下进程已退、watcher 已清空状态，stop 为 no-op 防御
 		return err
 	}
 	return nil
@@ -169,12 +180,14 @@ func (s *singbox) restart() error {
 	return s.start()
 }
 
-// waitReady 等 sing-box 真正就绪（issue #17②）：
-// 配置启用 clash api → 轮询拨号直到可连才算就绪；未启用 → 存活 2 秒即视为就绪。
-// 等待期间进程退出 → 返回带最近输出的错误；超时 → 返回错误
+// waitReady 等 sing-box 启动结果（issue #17② + #21 修正）：
+// 唯一失败条件是「等待期间进程退出」——配置错误、入站端口被占、TUN 失败等 sing-box 均会自行退出，
+// 由 watcher 经 exited 通知并透出最近输出；配置启用 clash api → 拨号可通则提前返回成功，
+// 窗口结束仍存活同样返回成功（弱网首连时下载阻塞 listen，进程仍在启动中，见 readyWaitTimeout 注释）；
+// 未启用 → 存活一个窗口即视为就绪
 func (s *singbox) waitReady(exited <-chan struct{}) error {
 	addr, hasAPI := clashAPIAddr(s.config.Config)
-	deadline := time.Now().Add(readyProbeTimeout)
+	deadline := time.Now().Add(readyWaitTimeout)
 	for {
 		select {
 		case <-exited:
@@ -182,8 +195,8 @@ func (s *singbox) waitReady(exited <-chan struct{}) error {
 		default:
 		}
 		if !hasAPI {
-			// 原生配置可能没有 clash api：无可探测端点，存活 2 秒即认为就绪
-			time.Sleep(2 * time.Second)
+			// 原生配置可能没有 clash api：无可探测端点，存活一个窗口即认为就绪
+			time.Sleep(readyWaitTimeout)
 			select {
 			case <-exited:
 				return s.exitError()
@@ -196,10 +209,31 @@ func (s *singbox) waitReady(exited <-chan struct{}) error {
 			return nil
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("sing-box ready probe timeout: clash api (%s) not reachable within %s", addr, readyProbeTimeout)
+			// 窗口结束仍存活：按「启动中」成功返回，不得终止进程（issue #21①：
+			// 旧实现在此判失败并杀掉健康进程，弱网首连陷入重连死循环）
+			log.Printf("[HELPER] clash api (%s) 暂不可达但 sing-box 仍在运行，按启动中返回成功", addr)
+			return nil
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// preflightClashAPIPort 在拉起 sing-box 前预检 clash api 端口（issue #21②）：
+// 试监听失败说明地址已被其它程序占用——此时就绪门禁的拨号会拨到占用者身上误报成功，
+// 且 sing-box 要到启动最后阶段才发现冲突退出（中间可能还隔着面板下载）。试监听成功即释放
+// （listen socket 关闭后端口立即可再绑定）；与 sing-box 随后的绑定之间存在微小竞态，属尽力而为的
+// 预检，最终一致性由 sing-box 绑定失败退出 + watcher + 插件存活轮询保证
+func preflightClashAPIPort(configPath string) error {
+	addr, ok := clashAPIAddr(configPath)
+	if !ok {
+		return nil
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("clash api address %s is already in use: %w", addr, err)
+	}
+	_ = ln.Close()
+	return nil
 }
 
 // clashAPIAddr 从 sing-box 配置解析 clash api 监听地址（external_controller）；
