@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/kardianos/service"
 )
@@ -251,7 +252,9 @@ func restart() error {
 		return err
 	}
 	if status, err := srv.Status(); err == nil && status == service.StatusRunning {
-		if err := srv.Stop(); err != nil {
+		// 外层超时规避 kardianos stopWait 的上游缺陷（服务卡 StopPending 时
+		// 无限轮询，提权进程挂死累积），见 interval.StopWithTimeout 注释
+		if err := interval.StopWithTimeout(srv, 30*time.Second); err != nil {
 			log.Println("Helper restart do stop failed:", err)
 			return err
 		}
