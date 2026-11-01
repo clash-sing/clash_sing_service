@@ -53,10 +53,12 @@ func waitFor(cond func() bool, timeout time.Duration) bool {
 // ─── 假 sing-box：测试二进制经 TestMain 复用自身模拟内核行为 ───
 
 // fakeConfig 假 sing-box 配置：Die=秒退；Hang=有地址但不监听；
+// DelayListenS=延迟 N 秒后才监听 clash api（模拟弱网首连：sing-box 的 clash api 在面板/规则集下载完后才 listen）；
 // clash api 地址采用与生产解析一致的嵌套结构 experimental.clash_api.external_controller
 type fakeConfig struct {
 	Die          bool              `json:"die,omitempty"`
 	Hang         bool              `json:"hang,omitempty"`
+	DelayListenS int               `json:"delay_listen_s,omitempty"`
 	Experimental *fakeExperimental `json:"experimental,omitempty"`
 }
 
@@ -106,6 +108,10 @@ func runFakeSingbox() {
 	if !cfg.Hang && addr != "" {
 		if strings.HasPrefix(addr, ":") {
 			addr = "127.0.0.1" + addr
+		}
+		// 弱网首连模拟：先「下载」N 秒，之后才监听（对应真实 sing-box 面板/规则集下载完才 listen）
+		if cfg.DelayListenS > 0 {
+			time.Sleep(time.Duration(cfg.DelayListenS) * time.Second)
 		}
 		if ln, err := net.Listen("tcp", addr); err == nil {
 			defer ln.Close()
@@ -397,8 +403,9 @@ func TestSingboxStartSucceedsWhenClashAPIReady(t *testing.T) {
 	}
 }
 
-// 验证 issue #17②：进程活着但 clash api 迟迟不可连 → 超时返回失败并清理
-func TestSingboxStartFailsWhenClashAPINotReachable(t *testing.T) {
+// 验证 issue #21①：进程存活但 clash api 迟迟不可达（弱网首连：面板/规则集下载阻塞 listen，
+// sing-box 的 clash api 在启动最后阶段才监听）→ 等待窗口到时应按「启动中」成功返回，不得终止进程
+func TestSingboxStartSucceedsWhenClashAPINotReachableButRunning(t *testing.T) {
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatalf("os.Executable: %v", err)
@@ -417,20 +424,113 @@ func TestSingboxStartFailsWhenClashAPINotReachable(t *testing.T) {
 	}
 	t.Cleanup(func() { s.logger.Close() })
 
-	// 缩短就绪超时，避免测试跑满生产默认的 10 秒
-	orig := readyProbeTimeout
-	readyProbeTimeout = time.Second
-	defer func() { readyProbeTimeout = orig }()
+	// 缩短等待窗口，避免测试等满生产默认时长
+	orig := readyWaitTimeout
+	readyWaitTimeout = time.Second
+	defer func() { readyWaitTimeout = orig }()
+
+	if err := s.start(); err != nil {
+		t.Fatalf("进程存活但 clash api 未就绪时应按启动中成功返回（#21①弱网场景）: %v", err)
+	}
+	if !s.isRunning() {
+		t.Fatal("窗口到时进程仍存活，不得终止进程（弱网下它终将就绪，杀掉会导致重连死循环）")
+	}
+	cmd := s.cmd
+	defer killAndWait(cmd)
+}
+
+// 验证 issue #21① 完整时序（弱网首连）：clash api 延迟 N 秒才监听（下载耗时）时，
+// start 应在等待窗口内按「启动中」快速返回成功（此刻 clash api 确实尚未就绪）、进程存活，
+// 随后自行完成就绪——旧实现在同样时序下会等满超时、杀掉健康进程，造成重连死循环
+func TestSingboxStartReturnsEarlyWhenClashAPIDelayedLikeSlowNetwork(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	dir := t.TempDir()
+	addr := fmt.Sprintf("127.0.0.1:%d", freeTCPPort(t))
+	cfg := withClashAPI(addr)
+	cfg.DelayListenS = 3 // 「下载」3 秒后才监听，明显大于等待窗口
+	config := &Config{
+		Execute: exe,
+		Config:  writeFakeConfig(t, dir, cfg),
+		dir:     dir,
+	}
+	s, err := newSingbox(config)
+	if err != nil {
+		t.Fatalf("newSingbox: %v", err)
+	}
+	t.Cleanup(func() { s.logger.Close() })
+
+	orig := readyWaitTimeout
+	readyWaitTimeout = time.Second
+	defer func() { readyWaitTimeout = orig }()
+
+	begin := time.Now()
+	if err := s.start(); err != nil {
+		t.Fatalf("弱网首连应按启动中成功返回: %v", err)
+	}
+	if elapsed := time.Since(begin); elapsed >= 2*time.Second {
+		t.Fatalf("start 应在等待窗口(~1s)内返回，而非等满下载耗时(3s)，实际 %v", elapsed)
+	}
+	if !s.isRunning() {
+		t.Fatal("start 返回后进程必须仍在运行（尚未就绪，之后自行完成启动）")
+	}
+	// 此刻 clash api 应尚未就绪（3 秒延迟未到），证明返回的是「启动中」而非真就绪
+	if conn, err := net.DialTimeout("tcp", addr, 300*time.Millisecond); err == nil {
+		_ = conn.Close()
+		t.Fatal("此刻 clash api 不应已就绪（延迟监听未到，弱网下载仍在进行）")
+	}
+	// 延迟到点后应自行完成就绪，无需任何外部干预
+	if !waitFor(func() bool {
+		conn, err := net.DialTimeout("tcp", addr, 300*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return true
+		}
+		return false
+	}, 8*time.Second) {
+		t.Fatal("延迟到点后 clash api 应自行就绪（弱网下载完成，内核最终启动成功）")
+	}
+	cmd := s.cmd
+	defer killAndWait(cmd)
+}
+
+// 验证 issue #21②：clash api 端口被其它程序占用时，start 应在拉起前预检失败并给出明确错误，
+// 而非就绪拨号拨到占用者身上误报成功（sing-box 要到启动最后阶段才发现冲突退出）
+func TestSingboxStartFailsWhenClashAPIPortOccupied(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	// 先占住一个随机端口，模拟其它程序已监听 clash api 地址
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("占用端口: %v", err)
+	}
+	defer ln.Close()
+
+	dir := t.TempDir()
+	config := &Config{
+		Execute: exe,
+		Config:  writeFakeConfig(t, dir, withClashAPI(ln.Addr().String())),
+		dir:     dir,
+	}
+	s, err := newSingbox(config)
+	if err != nil {
+		t.Fatalf("newSingbox: %v", err)
+	}
+	t.Cleanup(func() { s.logger.Close() })
 
 	err = s.start()
 	if err == nil {
-		t.Fatal("clash api 不可连时 start() 应超时失败")
+		t.Fatal("clash api 端口被占时 start() 应预检失败（此前拨号拨到占用者身上误报成功）")
 	}
-	if !strings.Contains(err.Error(), "clash api") {
-		t.Fatalf("错误应指明就绪探测超时: %v", err)
+	if !strings.Contains(err.Error(), "already in use") {
+		t.Fatalf("错误应指明端口被占用: %v", err)
 	}
 	if s.isRunning() {
-		t.Fatal("超时失败后状态应如实为 stopped")
+		t.Fatal("端口被占时不应拉起子进程")
 	}
 }
 
@@ -475,4 +575,24 @@ func jobContainsPID(t *testing.T, job windows.Handle, pid int) bool {
 		}
 	}
 	return false
+}
+
+// 验证 issue #22：拉起 sing-box 须带 --disable-color，
+// 否则内核写管道的日志带 ANSI 颜色码，随错误透出时 App 端显示乱码控制字符
+func TestNewSingboxCMDIncludesDisableColor(t *testing.T) {
+	cmd := newSingboxCMD(&Config{Config: `C:\fake\config.json`, dir: `C:\fake`})
+	found := false
+	for _, arg := range cmd.Args {
+		if arg == "--disable-color" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("sing-box 启动参数应包含 --disable-color，实际: %v", cmd.Args)
+	}
+	// 首参仍是 run：TestMain 的假 sing-box 拦截依赖此约定
+	if cmd.Args[1] != "run" {
+		t.Fatalf("首参应保持为 run（假 sing-box 依赖），实际: %v", cmd.Args[1])
+	}
 }
