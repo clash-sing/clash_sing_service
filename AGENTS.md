@@ -53,7 +53,7 @@ git push origin vX.Y.Z
 
 | 入参 | 身份 | 行为 |
 |------|------|------|
-| `install` / `uninstall` / `start` / `stop` | CLI | 注册/卸载/启停系统服务（install/uninstall/start 需管理员权限） |
+| `install` / `uninstall` / `start` / `restart` / `stop` | CLI | 注册/卸载/启停/重启系统服务（install/uninstall/start/restart 需管理员权限；`restart` 同步停止（带超时兜底）再启动，供 helper 更新后使新版生效） |
 | `status` / `version` / `info` | CLI | 只读查询，普通权限 |
 | 无参（`run`） | **服务本体** | `srv.Run()` 阻塞，由服务管理器驱动 `Program.Start/Stop` |
 
@@ -93,7 +93,7 @@ App ──HTTP──▶ helper 服务 (interval.API, 监听 :0 随机端口)
 | 文件 | 职责 |
 |------|------|
 | `main.go` | CLI 子命令分发 |
-| `program.go` | `Program` 实现 `service.Interface`；服务启动时建 API、`SaveConfig` 落地端口 |
+| `program.go` | `Program` 实现 `service.Interface`；服务启动时清理孤儿 sing-box 与 helper / sing-box / libcronet 的 `.old` 副本、建 API、`SaveConfig` 落地端口 |
 | `interval/config.go` | `helper.json` 读写 + 校验（`execute`/`config` 必须绝对路径）；HTTP 探测辅助 |
 | `interval/api.go` | HTTP API server，随机端口监听 + 端口回写 |
 | `interval/singbox.go` | sing-box 子进程生命周期：watcher 独占 Wait、就绪门禁 `waitReady`、`tailWriter` 输出留痕、start/stop/restart/isRunning |
