@@ -203,17 +203,15 @@ func install() error {
 	if err != nil {
 		return err
 	}
-	srv, err := newService(mustReadConfig(), logger, logOut)
+	old, err := newService(config, logger, logOut)
 	if err != nil {
 		return err
 	}
-	srv.Uninstall()
-	if err := srv.Install(); err != nil {
+	if err := interval.InstallService(config, old, func() (service.Service, error) {
+		return newService(config, logger, logOut)
+	}); err != nil {
 		log.Println("Helper install failed:", err)
 		return err
-	}
-	if err := srv.Start(); err != nil {
-		log.Println("Helper install do start failed:", err)
 	}
 	log.Println("Helper install finish")
 	return nil
@@ -225,14 +223,11 @@ func uninstall() error {
 	if err != nil {
 		return err
 	}
-	srv, err := newService(mustReadConfig(), logger, logOut)
+	srv, err := newService(config, logger, logOut)
 	if err != nil {
 		return err
 	}
-	if err := srv.Stop(); err != nil {
-		log.Println("Helper uninstall do stop failed:", err)
-	}
-	if err := srv.Uninstall(); err != nil {
+	if err := interval.UninstallService(config, srv); err != nil {
 		log.Println("Helper uninstall failed:", err)
 		return err
 	}
