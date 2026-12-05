@@ -25,7 +25,40 @@ type Config struct {
 	Port              int    `json:"port"`
 }
 
+// configDirOverride 非空时覆盖配置目录（服务模式经 `service -dir` 传入）。
+// 空串表示使用可执行文件所在目录（既有行为）。
+var configDirOverride string
+
+// SetConfigDirOverride 设置配置目录覆盖。dir 必须是非空绝对路径且已存在；
+// 空串复位为默认的「可执行文件所在目录」。
+func SetConfigDirOverride(dir string) error {
+	if dir == "" {
+		configDirOverride = ""
+		return nil
+	}
+	if !filepath.IsAbs(dir) {
+		return fmt.Errorf("配置目录必须是绝对路径: %s", dir)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("配置目录不存在: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("配置目录不是目录: %s", dir)
+	}
+	configDirOverride = filepath.Clean(dir)
+	return nil
+}
+
+// ConfigDirOverride 返回当前的配置目录覆盖；空串表示未覆盖。
+func ConfigDirOverride() string {
+	return configDirOverride
+}
+
 func getDir() (string, error) {
+	if configDirOverride != "" {
+		return configDirOverride, nil
+	}
 	exePath, err := os.Executable()
 	if err != nil {
 		return "", err
