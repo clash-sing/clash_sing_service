@@ -1,1 +1,1 @@
-{"execute":"C:\\Users\\zhanyangyang\\AppData\\Local\\com.fff\\sky_tree\\sing-box.exe","config":"C:\\Users\\zhanyangyang\\AppData\\Local\\com.fff\\sky_tree\\proxy_config.json","helperName":"com.fff.helper","helperDisplayName":"FFF","helperDescription":"FFF helper","port":60270}
+{"execute":"C:\\<install-dir>\\sing-box.exe","config":"C:\\<install-dir>\\config.json","helperName":"clash_sing_service_example","helperDisplayName":"Clash Sing Service (example)","helperDescription":"Example helper for the upgrade script","port":60270}

@@ -69,7 +69,7 @@ func killAndWaitDone(cmd *exec.Cmd, exited <-chan struct{}) error {
 }
 
 // postSingboxStart macOS 不需要实现：已定 macOS/iOS 走 Apple 原生
-// NetworkExtension + libbox 方案（见 workspace 计划），不使用本 helper 机制，
+// NetworkExtension + libbox 方案，不使用本 helper 机制，
 // stub 仅为保持 build.sh 的 darwin 交叉编译目标通过
 func postSingboxStart(cmd *exec.Cmd) error {
 	return nil
