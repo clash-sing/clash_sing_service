@@ -24,3 +24,8 @@ func setProgramDataACL(string) error {
 func hasReparsePoint(string) (bool, error) {
 	return false, errors.New("ProgramData 部署仅支持 Windows")
 }
+
+// CleanupProgramData 非 Windows 无部署目录，直接成功。
+func CleanupProgramData() error {
+	return nil
+}

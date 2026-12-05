@@ -17,7 +17,7 @@ go build .
 # 静态检查
 go vet ./...
 
-# 单元测试（interval/s_windows_test.go，#17/#18/#19 回归；带 //go:build windows 标签，只能在 Windows 上跑）
+# 单元测试（interval/s_windows_test.go、deployment_windows_test.go、programdata_windows_test.go、service_windows_test.go；#17/#18/#19 回归 + ProgramData 部署/ACL/清理；均带 //go:build windows 标签，只能在 Windows 上跑）
 go test ./...
 
 # 跑单个测试（示例：#18③ 反向用例）
@@ -101,6 +101,8 @@ App ──HTTP──▶ helper 服务 (interval.API, 监听 :0 随机端口)
 | `interval/singbox.go` | sing-box 子进程生命周期：watcher 独占 Wait、就绪门禁 `waitReady`、`tailWriter` 输出留痕、start/stop/restart/isRunning |
 | `interval/logcap.go` | `CappedWriter` 日志封顶：O_APPEND 追加超过 10 MB 时重建文件只保留最近 2 MB，两个运行时日志共用（`interval/logcap_test.go` 覆盖重建/存量收缩/并发/多进程校准） |
 | `interval/s_{windows,darwin,linux}.go` | 平台相关：`BuildServiceConfig`（服务注册参数）+ sing-box 进程启停实现 + `postSingboxStart`/`CleanupOrphanSingbox` 平台钩子（仅 Windows 实装） |
+| `interval/deployment_windows.go` | ProgramData 部署：`deployment.json` 清单、复制/换名、可信 sing-box 路径校验（sha256 + 非 reparse point） |
+| `interval/programdata_windows.go` | ProgramData 路径真实性/ACL 校验、`cleanup` 安全清理 |
 | `interval/s_windows_test.go` | #17/#18/#19 回归测试；`TestMain` 复用测试二进制充当假 sing-box |
 | `interval/const.go` | `Version` 变量（构建时注入） |
 
@@ -110,6 +112,7 @@ App ──HTTP──▶ helper 服务 (interval.API, 监听 :0 随机端口)
 
 - **Windows sing-box 进程停止**（`s_windows.go`）：启动用 `CREATE_NEW_CONSOLE | HideWindow`；停止优先向子进程发 `CTRL_BREAK_EVENT`（`AttachConsole` + `GenerateConsoleCtrlEvent`），5 秒超时降级为 `taskkill /F /T`。
 - **Windows 服务配置**：`StartType=automatic`、`OnFailure=restart`、`RunAs=LocalSystem`、`Interactive=true`。
+- **Windows 服务二进制部署**：提权 `install` 把三二进制复制到 `%ProgramData%\ClashSing\bin`（SYSTEM/Administrators 可写、Users RX），服务登记为 ProgramData helper + `service -dir <用户存储根>`；`helper.json`、日志、rule-sets 仍在用户目录。服务模式从自身目录派生并校验 `sing-box.exe`，不执行用户 `helper.json` 的 `execute`；`cleanup` 子命令供安装器卸载时安全清理（只删已知文件，跳过自身）。
 - **macOS / Linux 服务配置**（与 Windows 不同，跨平台改动时注意）：macOS launchd 用 `RunAtLoad=true`、`UserService=false`；Linux systemd 用 `Restart=always`、`User=root`、`RunAs=root`。两者 `IsAccessDeniedError` 恒返回 `false`（仅 Windows 有意义），sing-box 进程停止统一用 `os.Interrupt` 信号，失败再 `Kill()`。
 - **运行时日志**（写入可执行文件同目录，调试必看）：`.helper.log`（CLI / 服务自身日志——`program.go` 的 `initLogger` 把 stdout/stderr/log 全部重定向到此文件）、`.helper-sing-box.log`（sing-box 子进程的 stdout/stderr，由 `singbox.go` 捕获）。两者均由 `CappedWriter`（`interval/logcap.go`）封顶：超过 10 MB 重建为只保留最近 2 MB（依据实测重度使用日约 4~14 MB/天），存量超限文件（如历史遗留的几十 MB 日志）在打开时立即重建；上限是代码常量，暂不入 `helper.json`（将来 App 需要时可无损加字段——Go 解析未知字段双向兼容）。
 - **Windows O_APPEND 句柄不能 Truncate**（`logcap.go` 踩过）：Go 在 Windows 给 `O_APPEND` 句柄的访问权只有 `FILE_APPEND_DATA`、不含 `FILE_WRITE_DATA`，`File.Truncate` 报 Access is denied 且静默失败；截断必须另开 `O_WRONLY|O_TRUNC` 句柄（打开即截断）。
@@ -117,7 +120,7 @@ App ──HTTP──▶ helper 服务 (interval.API, 监听 :0 随机端口)
 
 ## 配置文件 helper.json
 
-由 App 在调用 `install` 前生成在本程序同目录。字段：`helperName` / `helperDisplayName` / `helperDescription` / `execute`(sing-box 绝对路径) / `config`(sing-box 配置绝对路径) / `port`(运行时由服务回写，只读)。校验逻辑见 `interval/config.go` 的 `CheckAndSet()`。
+由 App 在调用 `install` 前生成在本程序同目录。字段：`helperName` / `helperDisplayName` / `helperDescription` / `execute`(sing-box 绝对路径) / `config`(sing-box 配置绝对路径) / `port`(运行时由服务回写，只读)。校验逻辑见 `interval/config.go` 的 `CheckAndSet()`。提权 `install` 成功后 helper 会把 `execute` 改写为 ProgramData 下的 `sing-box.exe`；服务模式忽略该字段并从自身目录派生。
 
 ## 自升级 (example/upgrade/)
 

@@ -167,3 +167,41 @@ func ensureProgramDataBinDir() (string, error) {
 	}
 	return dir, nil
 }
+
+// CleanupProgramData 安全清理 ProgramData 部署目录：只删除已知文件与 .old/.new，
+// 跳过当前运行的可执行文件；目录为空时移除。路径校验失败返回错误，不递归删除。
+func CleanupProgramData() error {
+	bin, err := ProgramDataBinDir()
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(bin); os.IsNotExist(err) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if err := validateAdminPath(bin); err != nil {
+		return err
+	}
+	self, _ := os.Executable()
+	selfClean := ""
+	if self != "" {
+		selfClean = filepath.Clean(self)
+	}
+	known := []string{helperExeName, singBoxExeName, libcronetDLLName, deploymentManifestName}
+	for _, name := range known {
+		for _, variant := range []string{name, name + ".old", name + ".new"} {
+			p := filepath.Join(bin, variant)
+			if selfClean != "" && strings.EqualFold(filepath.Clean(p), selfClean) {
+				continue
+			}
+			if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+				return fmt.Errorf("删除 %s 失败: %w", p, err)
+			}
+		}
+	}
+	_ = os.Remove(filepath.Join(bin, deploymentManifestName+".tmp"))
+	_ = os.Remove(bin)
+	_ = os.Remove(filepath.Dir(bin))
+	return nil
+}
