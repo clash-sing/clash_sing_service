@@ -8,6 +8,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,7 +21,7 @@ import (
 )
 
 func BuildServiceConfig(config Config) *service.Config {
-	return &service.Config{
+	cfg := &service.Config{
 		Name:        config.HelperName,
 		DisplayName: config.HelperDisplayName,
 		Description: config.HelperDescription,
@@ -31,6 +32,22 @@ func BuildServiceConfig(config Config) *service.Config {
 			"RunAs":       "LocalSystem",
 		},
 	}
+	if isProgramDataExecute(config.Execute) {
+		if bin, err := ProgramDataBinDir(); err == nil {
+			cfg.Executable = filepath.Join(bin, helperExeName)
+			cfg.Arguments = []string{"service", "-dir", config.GetDir()}
+		}
+	}
+	return cfg
+}
+
+// isProgramDataExecute 判断 execute 是否位于 ProgramData 部署目录。
+func isProgramDataExecute(path string) bool {
+	bin, err := ProgramDataBinDir()
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(filepath.Clean(filepath.Dir(path)), filepath.Clean(bin))
 }
 
 func IsAccessDeniedError(err error) bool {

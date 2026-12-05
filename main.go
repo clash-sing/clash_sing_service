@@ -302,11 +302,18 @@ func stop() error {
 
 func run(serviceMode bool) error {
 	config := mustReadConfig()
+	if serviceMode {
+		trusted, err := interval.TrustedSingBoxPath()
+		if err != nil {
+			return err
+		}
+		config.Execute = trusted
+	}
 	logger, logOut, err := getFileLogger(config)
 	if err != nil {
 		return err
 	}
-	srv, err := newService(mustReadConfig(), logger, logOut)
+	srv, err := newService(config, logger, logOut)
 	if err != nil {
 		return err
 	}
