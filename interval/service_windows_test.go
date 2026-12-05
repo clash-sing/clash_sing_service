@@ -61,15 +61,21 @@ func TestValidateServiceNameRejectsUnsafe(t *testing.T) {
 
 // fakeService 记录调用顺序，供安装/卸载编排测试。
 type fakeService struct {
-	calls      []string
-	status     service.Status
-	installErr bool
+	calls        []string
+	status       service.Status
+	statusErr    error
+	installErr   bool
+	installFail  bool
+	uninstallErr error
 }
 
 func (f *fakeService) Start() error   { f.calls = append(f.calls, "start"); return nil }
 func (f *fakeService) Stop() error    { f.calls = append(f.calls, "stop"); return nil }
 func (f *fakeService) Restart() error { f.calls = append(f.calls, "restart"); return nil }
 func (f *fakeService) Status() (service.Status, error) {
+	if f.statusErr != nil {
+		return 0, f.statusErr
+	}
 	return f.status, nil
 }
 func (f *fakeService) Logger(chan<- error) (service.Logger, error)       { return nil, nil }
@@ -79,13 +85,19 @@ func (f *fakeService) Platform() string                            { return "fak
 func (f *fakeService) Run() error                                  { return nil }
 func (f *fakeService) Install() error {
 	f.calls = append(f.calls, "install")
+	if f.installFail {
+		return errors.New("install failed")
+	}
 	if f.installErr {
 		f.installErr = false
 		return errors.New("marked for deletion")
 	}
 	return nil
 }
-func (f *fakeService) Uninstall() error { f.calls = append(f.calls, "uninstall"); return nil }
+func (f *fakeService) Uninstall() error {
+	f.calls = append(f.calls, "uninstall")
+	return f.uninstallErr
+}
 
 func TestInstallServiceOrderAndManifest(t *testing.T) {
 	src, dst := t.TempDir(), t.TempDir()
@@ -186,6 +198,111 @@ func TestUninstallServiceStopsAndCleansProgramData(t *testing.T) {
 	for _, name := range known {
 		if _, err := os.Stat(filepath.Join(bin, name)); !os.IsNotExist(err) {
 			t.Fatalf("%s 应被清理", name)
+		}
+	}
+}
+
+// TestInstallServiceFallsBackWhenInstallFailsAfterDeploy 校验部署成功后 Install
+// 失败时回滚 execute 并用暂存目录恢复旧布局，避免机器上完全没有服务。
+func TestInstallServiceFallsBackWhenInstallFailsAfterDeploy(t *testing.T) {
+	src, dst := t.TempDir(), t.TempDir()
+	writeThreeFakeBinaries(t, src)
+	cfg := &Config{
+		Execute: filepath.Join(src, singBoxExeName), Config: filepath.Join(src, "using_config.json"),
+		dir: src, HelperName: "clash_sing_service", HelperDisplayName: "d", HelperDescription: "d",
+	}
+	if err := SaveConfig(cfg); err != nil {
+		t.Fatal(err)
+	}
+	oldPrepare, oldValidate, oldDelay := prepareDeployDir, validateTarget, installRetryDelay
+	prepareDeployDir = func() (string, error) { return dst, nil }
+	validateTarget = func(service.Service, *Config) error { return nil }
+	installRetryDelay = 0
+	t.Cleanup(func() {
+		prepareDeployDir, validateTarget, installRetryDelay = oldPrepare, oldValidate, oldDelay
+	})
+
+	deployed := &fakeService{installFail: true}
+	legacy := &fakeService{}
+	var factoryCalls int
+	factory := func() (service.Service, error) {
+		factoryCalls++
+		if factoryCalls == 1 {
+			return deployed, nil
+		}
+		return legacy, nil
+	}
+	if err := InstallService(cfg, &fakeService{}, factory); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(legacy.calls, []string{"install", "start"}) {
+		t.Fatalf("legacy calls = %#v", legacy.calls)
+	}
+	if cfg.Execute != filepath.Join(src, singBoxExeName) {
+		t.Fatalf("Execute = %q, want staging sing-box（回滚）", cfg.Execute)
+	}
+	if _, err := os.Stat(filepath.Join(dst, deploymentManifestName)); !os.IsNotExist(err) {
+		t.Fatal("回退旧布局不应写清单")
+	}
+}
+
+// TestUninstallServiceCleansWhenServiceAbsent 校验服务不存在时跳过 Uninstall，
+// 仍执行 ProgramData 清理（kardianos 的 Uninstall 对不存在服务返回普通错误）。
+func TestUninstallServiceCleansWhenServiceAbsent(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("ProgramData", root)
+	bin := filepath.Join(root, "ClashSing", "bin")
+	if err := os.MkdirAll(bin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	known := filepath.Join(bin, singBoxExeName)
+	if err := os.WriteFile(known, []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	oldOwner, oldValidate := pathOwnerAllowed, validateTarget
+	pathOwnerAllowed = func(string) (bool, error) { return true, nil }
+	validateTarget = func(service.Service, *Config) error { return nil }
+	t.Cleanup(func() { pathOwnerAllowed, validateTarget = oldOwner, oldValidate })
+
+	cfg := &Config{
+		HelperName: "clash_sing_service", HelperDisplayName: "d", HelperDescription: "d",
+		Execute: filepath.Join(bin, singBoxExeName), dir: t.TempDir(),
+	}
+	svc := &fakeService{
+		statusErr:    service.ErrNotInstalled,
+		uninstallErr: errors.New("service clash_sing_service is not installed"),
+	}
+	if err := UninstallService(cfg, svc); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(svc.calls, ","), "uninstall") {
+		t.Fatalf("服务不存在时不应调用 Uninstall: %#v", svc.calls)
+	}
+	if _, err := os.Stat(known); !os.IsNotExist(err) {
+		t.Fatal("ProgramData 清理未执行")
+	}
+}
+
+// TestIsKnownHelperImagePath 校验只接受本产品的 helper ImagePath（含其他用户 profile）。
+func TestIsKnownHelperImagePath(t *testing.T) {
+	yes := []string{
+		`C:\Users\alice\AppData\Local\com.clashsing\clash_sing_app\clash_sing_helper.exe`,
+		`"C:\Users\bob\AppData\Local\com.clashsing\clash_sing_app\clash_sing_helper.exe" service -dir x`,
+		`C:\ProgramData\ClashSing\bin\clash_sing_helper.exe`,
+	}
+	no := []string{
+		`C:\Windows\System32\svchost.exe`,
+		`C:\Users\alice\AppData\Local\Other\clash_sing_helper.exe`,
+		"",
+	}
+	for _, p := range yes {
+		if !isKnownHelperImagePath(p) {
+			t.Fatalf("%q 应被接受", p)
+		}
+	}
+	for _, p := range no {
+		if isKnownHelperImagePath(p) {
+			t.Fatalf("%q 应被拒绝", p)
 		}
 	}
 }

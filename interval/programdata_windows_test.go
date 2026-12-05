@@ -6,7 +6,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
+
+	"golang.org/x/sys/windows"
 )
 
 // TestProgramDataBinDirUsesEnv 校验 ProgramData 根来自环境变量。
@@ -88,5 +91,65 @@ func TestCleanupProgramDataDeletesKnownFilesOnly(t *testing.T) {
 	}
 	if _, err := os.Stat(bin); !os.IsNotExist(err) {
 		t.Fatal("空部署目录应被移除")
+	}
+}
+
+// TestOwnerSIDAllowedStrict 校验 owner 只接受 SYSTEM / Administrators，
+// 当前用户即使属于 Administrators 组也不接受。
+func TestOwnerSIDAllowedStrict(t *testing.T) {
+	system, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	user, err := windows.CreateWellKnownSid(windows.WinBuiltinUsersSid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ownerSIDAllowed(system, system, admin) {
+		t.Fatal("SYSTEM owner 应通过")
+	}
+	if !ownerSIDAllowed(admin, system, admin) {
+		t.Fatal("Administrators owner 应通过")
+	}
+	if ownerSIDAllowed(user, system, admin) {
+		t.Fatal("普通用户 owner 不应通过")
+	}
+	if ownerSIDAllowed(nil, system, admin) {
+		t.Fatal("nil owner 不应通过")
+	}
+}
+
+// TestSetProgramDataACLResetsThenGrants 校验先 /reset 再设置显式 ACL。
+func TestSetProgramDataACLResetsThenGrants(t *testing.T) {
+	var calls [][]string
+	old := runICACLS
+	runICACLS = func(args ...string) error {
+		calls = append(calls, append([]string(nil), args...))
+		return nil
+	}
+	t.Cleanup(func() { runICACLS = old })
+
+	if err := setProgramDataACL(`C:\ProgramData\ClashSing\bin`); err != nil {
+		t.Fatal(err)
+	}
+	if len(calls) != 2 {
+		t.Fatalf("icacls 调用次数 = %d, want 2（reset + grant）", len(calls))
+	}
+	if !strings.Contains(strings.Join(calls[0], " "), "/reset") {
+		t.Fatalf("第一次调用应包含 /reset: %#v", calls[0])
+	}
+	grants := strings.Join(calls[1], " ")
+	for _, want := range []string{
+		"*S-1-5-18:(OI)(CI)F",
+		"*S-1-5-32-544:(OI)(CI)F",
+		"*S-1-5-32-545:(OI)(CI)RX",
+	} {
+		if !strings.Contains(grants, want) {
+			t.Fatalf("grant 参数缺少 %s: %#v", want, calls[1])
+		}
 	}
 }

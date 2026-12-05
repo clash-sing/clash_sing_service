@@ -94,8 +94,16 @@ func validateAdminPath(path string) error {
 	return nil
 }
 
-// ownerIsAdminOrSystem 判断 owner 是否为 SYSTEM / Administrators，或当前用户
-// 且当前 token 拥有 Administrators 成员资格（覆盖提权安装器/helper 建目录的场景）。
+// ownerSIDAllowed 只接受 SYSTEM / Administrators；普通用户 owner（即使属于
+// Administrators 组）不接受——owner 拥有隐式 WRITE_DAC，可重新授予自己写权限。
+func ownerSIDAllowed(owner, systemSid, adminSid *windows.SID) bool {
+	if owner == nil {
+		return false
+	}
+	return windows.EqualSid(owner, systemSid) || windows.EqualSid(owner, adminSid)
+}
+
+// ownerIsAdminOrSystem 判断 owner 是否为 SYSTEM / Administrators。
 func ownerIsAdminOrSystem(path string) (bool, error) {
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
 	if err != nil {
@@ -105,9 +113,6 @@ func ownerIsAdminOrSystem(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if owner == nil {
-		return false, nil
-	}
 	systemSid, err := windows.CreateWellKnownSid(windows.WinLocalSystemSid)
 	if err != nil {
 		return false, err
@@ -116,53 +121,94 @@ func ownerIsAdminOrSystem(path string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if windows.EqualSid(owner, systemSid) || windows.EqualSid(owner, adminSid) {
-		return true, nil
-	}
-	var token windows.Token
-	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_QUERY, &token); err != nil {
-		return false, err
-	}
-	defer token.Close()
-	user, err := token.GetTokenUser()
-	if err != nil {
-		return false, err
-	}
-	if !windows.EqualSid(owner, user.User.Sid) {
-		return false, nil
-	}
-	return token.IsMember(adminSid)
+	return ownerSIDAllowed(owner, systemSid, adminSid), nil
 }
 
-// setProgramDataACL 用 SID 重置目录 DACL：SYSTEM / Administrators Full，Users RX。
+// runICACLS 执行 icacls；单测可替换。
+var runICACLS = func(args ...string) error {
+	out, err := exec.Command("icacls", args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("icacls 失败: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// setProgramDataACL 先 /reset 清除显式/继承 ACE，再设置自定义 DACL：
+// SYSTEM / Administrators Full，Users RX。仅 /inheritance:r + /grant:r 不会
+// 删除已有显式 ACE，必须先用 /reset 重设。
 func setProgramDataACL(path string) error {
-	out, err := exec.Command(
-		"icacls", path,
+	if err := runICACLS(path, "/reset"); err != nil {
+		return err
+	}
+	return runICACLS(
+		path,
 		"/inheritance:r",
 		"/grant:r",
 		"*S-1-5-18:(OI)(CI)F",
 		"*S-1-5-32-544:(OI)(CI)F",
 		"*S-1-5-32-545:(OI)(CI)RX",
-	).CombinedOutput()
+	)
+}
+
+// setOwnerAdministrators 把目录 owner 设为 BUILTIN\Administrators。
+func setOwnerAdministrators(path string) error {
+	adminSid, err := windows.CreateWellKnownSid(windows.WinBuiltinAdministratorsSid)
 	if err != nil {
-		return fmt.Errorf("设置 ProgramData ACL 失败: %w: %s", err, strings.TrimSpace(string(out)))
+		return err
+	}
+	if err := windows.SetNamedSecurityInfo(
+		path,
+		windows.SE_FILE_OBJECT,
+		windows.OWNER_SECURITY_INFORMATION,
+		adminSid,
+		nil,
+		nil,
+		nil,
+	); err != nil {
+		return fmt.Errorf("设置 %s owner 失败: %w", path, err)
 	}
 	return nil
 }
 
-// ensureProgramDataBinDir 创建并校验 ProgramData 部署目录，设置 ACL。
+// ensureProgramDataBinDir 创建并校验 ProgramData 部署目录，设置 owner/ACL。
+// 已存在的目录必须先通过严格 owner/reparse 校验（不接管用户预建目录）；
+// 新建目录则把 owner 设为 Administrators，保证严格校验通过。
 func ensureProgramDataBinDir() (string, error) {
 	dir, err := ProgramDataBinDir()
 	if err != nil {
 		return "", err
 	}
-	if err := os.MkdirAll(dir, 0755); err != nil {
-		return "", fmt.Errorf("创建 ProgramData 目录失败: %w", err)
+	existed := false
+	if info, statErr := os.Stat(dir); statErr == nil {
+		if !info.IsDir() {
+			return "", fmt.Errorf("部署路径不是目录: %s", dir)
+		}
+		existed = true
+	} else if !os.IsNotExist(statErr) {
+		return "", statErr
 	}
-	if err := validateAdminPath(dir); err != nil {
-		return "", err
+	if existed {
+		if err := validateAdminPath(dir); err != nil {
+			return "", err
+		}
+	} else {
+		// 创建前校验已存在的最近祖先，避免穿过用户可写 / junction 前缀。
+		if err := validateAdminPath(filepath.Dir(dir)); err != nil {
+			return "", err
+		}
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			return "", fmt.Errorf("创建 ProgramData 目录失败: %w", err)
+		}
+		for _, p := range []string{filepath.Dir(dir), dir} {
+			if err := setOwnerAdministrators(p); err != nil {
+				return "", err
+			}
+		}
 	}
 	if err := setProgramDataACL(dir); err != nil {
+		return "", err
+	}
+	if err := validateAdminPath(dir); err != nil {
 		return "", err
 	}
 	return dir, nil
