@@ -24,6 +24,8 @@ var (
 	startCmd     *flag.FlagSet
 	stopCmd      *flag.FlagSet
 	restartCmd   *flag.FlagSet
+	serviceCmd   *flag.FlagSet
+	serviceDir   *string
 )
 
 func init() {
@@ -35,6 +37,8 @@ func init() {
 	startCmd = flag.NewFlagSet("start", flag.ExitOnError)
 	stopCmd = flag.NewFlagSet("stop", flag.ExitOnError)
 	restartCmd = flag.NewFlagSet("restart", flag.ExitOnError)
+	serviceCmd = flag.NewFlagSet("service", flag.ExitOnError)
+	serviceDir = serviceCmd.String("dir", "", "服务模式使用的配置目录（用户存储根）")
 }
 
 func getStdLogger() (*os.File, error) {
@@ -110,6 +114,19 @@ func main() {
 		if err := stop(); err != nil {
 			panic(err)
 		}
+	case "service":
+		if err := serviceCmd.Parse(os.Args[2:]); err != nil {
+			panic(err)
+		}
+		if *serviceDir == "" {
+			panic("service 子命令缺少 -dir")
+		}
+		if err := interval.SetConfigDirOverride(*serviceDir); err != nil {
+			panic(err)
+		}
+		if err := run(true); err != nil {
+			panic(err)
+		}
 	default:
 		if cmd != "" {
 			// 未知子命令一律拒绝：空参是 SCM 启动服务本体的唯一合法入口。
@@ -119,7 +136,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "未知子命令: %s\n", cmd)
 			os.Exit(1)
 		}
-		if err := run(); err != nil {
+		if err := run(false); err != nil {
 			panic(err)
 		}
 	}
@@ -283,7 +300,7 @@ func stop() error {
 	return nil
 }
 
-func run() error {
+func run(serviceMode bool) error {
 	config := mustReadConfig()
 	logger, logOut, err := getFileLogger(config)
 	if err != nil {
