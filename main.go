@@ -127,6 +127,10 @@ func main() {
 		if err := run(true); err != nil {
 			panic(err)
 		}
+	case "cleanup":
+		if err := interval.CleanupProgramData(); err != nil {
+			panic(err)
+		}
 	default:
 		if cmd != "" {
 			// 未知子命令一律拒绝：空参是 SCM 启动服务本体的唯一合法入口。
