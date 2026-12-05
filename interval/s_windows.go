@@ -69,7 +69,20 @@ func ValidateServiceName(name string) error {
 	return nil
 }
 
-// validateServiceTarget 校验同名服务确实属于本产品（ImagePath 指向暂存或 ProgramData helper）。
+var (
+	productHelperImagePattern     = regexp.MustCompile(`(?i)\\users\\[^\\]+\\appdata\\local\\com\.clashsing\\.*clash_sing_helper\.exe`)
+	programDataHelperImagePattern = regexp.MustCompile(`(?i)\\programdata\\clashsing\\bin\\clash_sing_helper\.exe`)
+)
+
+// isKnownHelperImagePath 判断服务的 ImagePath 是否为本产品 helper：任意用户的
+// %LOCALAPPDATA%\com.clashsing\...\clash_sing_helper.exe 或 ProgramData 部署路径。
+// 允许跨用户 profile 迁移/卸载旧服务。
+func isKnownHelperImagePath(binPath string) bool {
+	return productHelperImagePattern.MatchString(binPath) ||
+		programDataHelperImagePattern.MatchString(binPath)
+}
+
+// validateServiceTarget 校验同名服务确实属于本产品（ImagePath 指向本产品 helper）。
 func validateServiceTarget(srv service.Service, config *Config) error {
 	_, err := srv.Status()
 	if errors.Is(err, service.ErrNotInstalled) {
@@ -95,15 +108,8 @@ func validateServiceTarget(srv service.Service, config *Config) error {
 	if err != nil {
 		return fmt.Errorf("读取服务配置失败: %w", err)
 	}
-	binPath := strings.ToLower(cfg.BinaryPathName)
-	known := []string{strings.ToLower(filepath.Join(config.GetDir(), helperExeName))}
-	if bin, err := ProgramDataBinDir(); err == nil {
-		known = append(known, strings.ToLower(filepath.Join(bin, helperExeName)))
-	}
-	for _, p := range known {
-		if p != "" && strings.Contains(binPath, p) {
-			return nil
-		}
+	if isKnownHelperImagePath(cfg.BinaryPathName) {
+		return nil
 	}
 	return fmt.Errorf("服务 %s 的 ImagePath 不属于本产品，拒绝操作: %s", config.HelperName, cfg.BinaryPathName)
 }
@@ -144,6 +150,9 @@ func killServiceProcess(name string) error {
 // stopOldService 停止并卸载旧服务；返回 Uninstall 错误（已不存在视为成功）。
 func stopOldService(old service.Service, config *Config) error {
 	status, err := old.Status()
+	if errors.Is(err, service.ErrNotInstalled) {
+		return nil
+	}
 	if err == nil && status == service.StatusRunning {
 		if err := StopWithTimeout(old, stopServiceTimeout); err != nil {
 			log.Printf("[HELPER WARNING] 停止旧服务失败，尝试强杀: %v", err)
@@ -151,7 +160,13 @@ func stopOldService(old service.Service, config *Config) error {
 			_ = StopWithTimeout(old, stopServiceTimeout)
 		}
 	}
-	if err := old.Uninstall(); err != nil && !errors.Is(err, service.ErrNotInstalled) {
+	if err := old.Uninstall(); err != nil {
+		// kardianos Windows Uninstall 对不存在服务返回普通 error（"is not installed"），
+		// 不是 service.ErrNotInstalled；按已不存在处理，保证后续 cleanup 仍执行。
+		if errors.Is(err, service.ErrNotInstalled) ||
+			strings.Contains(strings.ToLower(err.Error()), "not installed") {
+			return nil
+		}
 		return err
 	}
 	return nil
@@ -187,6 +202,14 @@ func installLegacy(newService ServiceFactory) error {
 	return nil
 }
 
+// rollbackExecute 把 helper.json 的 execute 回滚到暂存 sing-box。
+func rollbackExecute(config *Config) {
+	config.Execute = filepath.Join(config.GetDir(), singBoxExeName)
+	if err := SaveConfig(config); err != nil {
+		log.Printf("[HELPER WARNING] 回滚 execute 失败: %v", err)
+	}
+}
+
 func installService(config *Config, old service.Service, newService ServiceFactory) error {
 	if err := ValidateServiceName(config.HelperName); err != nil {
 		return err
@@ -201,18 +224,19 @@ func installService(config *Config, old service.Service, newService ServiceFacto
 	deployment, err := DeployWindowsAssets(config)
 	if err != nil {
 		log.Printf("[HELPER WARNING] ProgramData 部署失败，回退旧布局: %v", err)
-		if _, statErr := os.Stat(config.Execute); statErr != nil {
-			config.Execute = filepath.Join(config.GetDir(), singBoxExeName)
-			_ = SaveConfig(config)
-		}
+		rollbackExecute(config)
 		return installLegacy(newService)
 	}
 	srv, err := newService()
 	if err != nil {
-		return err
+		log.Printf("[HELPER WARNING] 创建部署服务失败，回退旧布局: %v", err)
+		rollbackExecute(config)
+		return installLegacy(newService)
 	}
 	if err := installWithRetry(srv); err != nil {
-		return err
+		log.Printf("[HELPER WARNING] 安装部署服务失败，回退旧布局: %v", err)
+		rollbackExecute(config)
+		return installLegacy(newService)
 	}
 	if err := WriteDeploymentManifest(deployment.TargetDir, Version, deployment.Files); err != nil {
 		log.Printf("[HELPER WARNING] 写部署清单失败: %v", err)
