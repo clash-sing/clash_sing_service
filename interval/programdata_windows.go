@@ -20,6 +20,9 @@ const (
 // pathOwnerAllowed 校验路径 owner；单测可替换。
 var pathOwnerAllowed = ownerIsAdminOrSystem
 
+// setDirOwner 设置目录 owner；单测可替换。
+var setDirOwner = setOwnerAdministrators
+
 // prepareDeployDir 准备部署目标目录；单测可替换。
 var prepareDeployDir = ensureProgramDataBinDir
 
@@ -200,10 +203,15 @@ func ensureProgramDataBinDir() (string, error) {
 			return "", fmt.Errorf("创建 ProgramData 目录失败: %w", err)
 		}
 		for _, p := range []string{filepath.Dir(dir), dir} {
-			if err := setOwnerAdministrators(p); err != nil {
+			if err := setDirOwner(p); err != nil {
 				return "", err
 			}
 		}
+	}
+	// 父目录 ClashSing 与 bin 都收紧：父目录默认继承 ProgramData 的 Users Write，
+	// 只收紧 bin 会留下父目录可写面。
+	if err := setProgramDataACL(filepath.Dir(dir)); err != nil {
+		return "", err
 	}
 	if err := setProgramDataACL(dir); err != nil {
 		return "", err

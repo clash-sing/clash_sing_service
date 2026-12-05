@@ -94,6 +94,50 @@ func TestCleanupProgramDataDeletesKnownFilesOnly(t *testing.T) {
 	}
 }
 
+// TestEnsureProgramDataBinDirAppliesACLToParentAndBin 校验 ACL 同时覆盖
+// ClashSing 父目录与 bin，避免父目录继承 ProgramData 的 Users Write。
+func TestEnsureProgramDataBinDirAppliesACLToParentAndBin(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("ProgramData", root)
+	oldOwner := pathOwnerAllowed
+	pathOwnerAllowed = func(string) (bool, error) { return true, nil }
+	t.Cleanup(func() { pathOwnerAllowed = oldOwner })
+
+	oldOwnerSetter := setDirOwner
+	setDirOwner = func(string) error { return nil }
+	t.Cleanup(func() { setDirOwner = oldOwnerSetter })
+
+	var aclPaths []string
+	oldRunner := runICACLS
+	runICACLS = func(args ...string) error {
+		if len(args) > 0 {
+			aclPaths = append(aclPaths, args[0])
+		}
+		return nil
+	}
+	t.Cleanup(func() { runICACLS = oldRunner })
+
+	dir, err := ensureProgramDataBinDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Dir(dir)
+	has := func(p string) bool {
+		for _, got := range aclPaths {
+			if got == p {
+				return true
+			}
+		}
+		return false
+	}
+	if !has(parent) {
+		t.Fatalf("父目录 %s 未应用 ACL: %#v", parent, aclPaths)
+	}
+	if !has(dir) {
+		t.Fatalf("bin %s 未应用 ACL: %#v", dir, aclPaths)
+	}
+}
+
 // TestOwnerSIDAllowedStrict 校验 owner 只接受 SYSTEM / Administrators，
 // 当前用户即使属于 Administrators 组也不接受。
 func TestOwnerSIDAllowedStrict(t *testing.T) {
