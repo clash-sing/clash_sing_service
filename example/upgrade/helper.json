@@ -1,1 +1,1 @@
-{"execute":"C:\\Program Files\\ClashSing\\sing-box.exe","config":"C:\\Program Files\\ClashSing\\proxy_config.json","helperName":"clash_sing_helper","helperDisplayName":"Clash Sing","helperDescription":"Clash Sing helper","port":60270}
+{"execute":"C:\\<install-dir>\\sing-box.exe","config":"C:\\<install-dir>\\config.json","helperName":"clash_sing_service_example","helperDisplayName":"Clash Sing Service (example)","helperDescription":"Example helper for the upgrade script","port":60270}
