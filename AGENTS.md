@@ -6,6 +6,8 @@ This file provides guidance to AI coding agents (e.g. Claude Code) when working 
 
 桌面平台（Windows / macOS / Linux）的系统服务助手，以系统服务方式托管 sing-box 进程，供 Clash Sing App 通过本地 HTTP API 控制。Go module 名为 `clash_sing_service`（`go.mod`），依赖 [`github.com/kardianos/service`](https://github.com/kardianos/service) 做跨平台系统服务管理。弥补桌面平台没有 Android VPN Service 的能力——App 侧通过安装并调用本 helper，以 LocalSystem 等高权限运行 sing-box。
 
+本仓库的代码注释与文档里写的 issue 编号（#17、#18、#19、#21、#22 等）指 [clash-sing/clash_sing_app](https://github.com/clash-sing/clash_sing_app/issues) 的 issue，不是本仓库的。
+
 ## 构建与发布
 
 ```bash
@@ -130,6 +132,6 @@ App ──HTTP──▶ helper 服务 (interval.API, 监听 :0 随机端口)
 
 ## 命名约定（勿再改）
 
-工程曾由 `windows_helper_service` 改名为 `clash_sing_service`，以下已全部同步完成：代码层（module 名 / import 路径 / 产物名 / 文档）、工程目录名、代码库（已迁移至 GitHub `clash-sing/clash_sing_service`，非原 GitLab `fff_helper_service`）、`build.sh` 发布流程（已从 `glab release create` 迁至 `gh release create`，README 链接同步改为 GitHub）。
+工程曾由 `windows_helper_service` 改名为 `clash_sing_service`，以下已全部同步完成：代码层（module 名 / import 路径 / 产物名 / 文档）、工程目录名、代码库（已迁移至 GitHub `clash-sing/clash_sing_service`）、`build.sh` 发布流程（已从 `glab release create` 迁至 `gh release create`，README 链接同步改为 GitHub）。
 
 > 命名决策：module 名 / 工程名 = `clash_sing_service`；发布产物名 = `clash_sing_helper.exe`（对齐 `flutter_sing_box/assets/windows/clash_sing_helper.exe`，省去手工改名）；运行时 Windows 服务名 = `clash_sing_service`（不变，由 App 填 `helper.json` 的 `helperName`，源码 `config.HelperName` 动态读取）。
