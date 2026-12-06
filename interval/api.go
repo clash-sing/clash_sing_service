@@ -32,8 +32,11 @@ func NewAPI(srv service.Service, config *Config) *API {
 	a := &API{srv: srv, config: config}
 	return a
 }
+
+// getListener 只监听回环地址：控制接口的调用方（App 与本程序的 CLI）都在本机、
+// 都经 127.0.0.1:<port> 连接，没有理由让其他网络上的主机访问到它
 func (a *API) getListener() (net.Listener, error) {
-	return net.Listen("tcp", ":0")
+	return net.Listen("tcp", "127.0.0.1:0")
 }
 func (a *API) Start() error {
 	a.mu.Lock()
