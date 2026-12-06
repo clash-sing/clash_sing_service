@@ -24,6 +24,8 @@ var (
 	startCmd     *flag.FlagSet
 	stopCmd      *flag.FlagSet
 	restartCmd   *flag.FlagSet
+	serviceCmd   *flag.FlagSet
+	serviceDir   *string
 )
 
 func init() {
@@ -35,6 +37,8 @@ func init() {
 	startCmd = flag.NewFlagSet("start", flag.ExitOnError)
 	stopCmd = flag.NewFlagSet("stop", flag.ExitOnError)
 	restartCmd = flag.NewFlagSet("restart", flag.ExitOnError)
+	serviceCmd = flag.NewFlagSet("service", flag.ExitOnError)
+	serviceDir = serviceCmd.String("dir", "", "服务模式使用的配置目录（用户存储根）")
 }
 
 func getStdLogger() (*os.File, error) {
@@ -110,6 +114,23 @@ func main() {
 		if err := stop(); err != nil {
 			panic(err)
 		}
+	case "service":
+		if err := serviceCmd.Parse(os.Args[2:]); err != nil {
+			panic(err)
+		}
+		if *serviceDir == "" {
+			panic("service 子命令缺少 -dir")
+		}
+		if err := interval.SetConfigDirOverride(*serviceDir); err != nil {
+			panic(err)
+		}
+		if err := run(true); err != nil {
+			panic(err)
+		}
+	case "cleanup":
+		if err := interval.CleanupProgramData(); err != nil {
+			panic(err)
+		}
 	default:
 		if cmd != "" {
 			// 未知子命令一律拒绝：空参是 SCM 启动服务本体的唯一合法入口。
@@ -119,7 +140,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "未知子命令: %s\n", cmd)
 			os.Exit(1)
 		}
-		if err := run(); err != nil {
+		if err := run(false); err != nil {
 			panic(err)
 		}
 	}
@@ -182,17 +203,15 @@ func install() error {
 	if err != nil {
 		return err
 	}
-	srv, err := newService(mustReadConfig(), logger, logOut)
+	old, err := newService(config, logger, logOut)
 	if err != nil {
 		return err
 	}
-	srv.Uninstall()
-	if err := srv.Install(); err != nil {
+	if err := interval.InstallService(config, old, func() (service.Service, error) {
+		return newService(config, logger, logOut)
+	}); err != nil {
 		log.Println("Helper install failed:", err)
 		return err
-	}
-	if err := srv.Start(); err != nil {
-		log.Println("Helper install do start failed:", err)
 	}
 	log.Println("Helper install finish")
 	return nil
@@ -204,14 +223,11 @@ func uninstall() error {
 	if err != nil {
 		return err
 	}
-	srv, err := newService(mustReadConfig(), logger, logOut)
+	srv, err := newService(config, logger, logOut)
 	if err != nil {
 		return err
 	}
-	if err := srv.Stop(); err != nil {
-		log.Println("Helper uninstall do stop failed:", err)
-	}
-	if err := srv.Uninstall(); err != nil {
+	if err := interval.UninstallService(config, srv); err != nil {
 		log.Println("Helper uninstall failed:", err)
 		return err
 	}
@@ -283,13 +299,20 @@ func stop() error {
 	return nil
 }
 
-func run() error {
+func run(serviceMode bool) error {
 	config := mustReadConfig()
+	if serviceMode {
+		trusted, err := interval.TrustedSingBoxPath()
+		if err != nil {
+			return err
+		}
+		config.Execute = trusted
+	}
 	logger, logOut, err := getFileLogger(config)
 	if err != nil {
 		return err
 	}
-	srv, err := newService(mustReadConfig(), logger, logOut)
+	srv, err := newService(config, logger, logOut)
 	if err != nil {
 		return err
 	}

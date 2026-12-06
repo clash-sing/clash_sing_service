@@ -4,6 +4,7 @@ package interval
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"time"
@@ -28,9 +29,36 @@ func IsAccessDeniedError(err error) bool {
 	return false
 }
 
+// installService 非 Windows 保持既有安装语义：卸载忽略错误、Install 报错、Start 仅记日志。
+func installService(config *Config, old service.Service, newService ServiceFactory) error {
+	old.Uninstall()
+	srv, err := newService()
+	if err != nil {
+		return err
+	}
+	if err := srv.Install(); err != nil {
+		return err
+	}
+	if err := srv.Start(); err != nil {
+		log.Println("Helper install do start failed:", err)
+	}
+	return nil
+}
+
+func uninstallService(config *Config, srv service.Service) error {
+	if err := srv.Stop(); err != nil {
+		log.Println("Helper uninstall do stop failed:", err)
+	}
+	if err := srv.Uninstall(); err != nil && err != service.ErrNotInstalled {
+		return err
+	}
+	return nil
+}
+
 func newSingboxCMD(config *Config) *exec.Cmd {
 	// --disable-color（issue #22）：禁用日志 ANSI 颜色码，与 Windows 版保持一致
-	args := []string{"run", "-c", config.Config, "-D", config.dir, "--disable-color"}
+	// -c stdin：配置经标准输入传入，内容是启动前检查过的那份（见 configcheck.go）
+	args := []string{"run", "-c", "stdin", "-D", config.dir, "--disable-color"}
 	return exec.Command(config.Execute, args...)
 }
 

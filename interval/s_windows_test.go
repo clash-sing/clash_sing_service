@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -83,6 +84,9 @@ func TestMain(m *testing.M) {
 		runFakeSingbox()
 		os.Exit(0)
 	}
+	// 假配置带 die / hang 等控制字段，启动前检查会拒绝；这里改成原样读取，
+	// 检查本身由 configcheck_test.go 与 TestSingboxStartRejectsUncheckedConfig 覆盖
+	loadSingboxConfig = os.ReadFile
 	os.Exit(m.Run())
 }
 
@@ -94,7 +98,14 @@ func runFakeSingbox() {
 		}
 	}
 	var cfg fakeConfig
-	if body, err := os.ReadFile(cfgPath); err == nil {
+	var body []byte
+	var err error
+	if cfgPath == "stdin" {
+		body, err = io.ReadAll(os.Stdin)
+	} else {
+		body, err = os.ReadFile(cfgPath)
+	}
+	if err == nil {
 		_ = json.Unmarshal(body, &cfg)
 	}
 	if cfg.Die {
@@ -594,5 +605,77 @@ func TestNewSingboxCMDIncludesDisableColor(t *testing.T) {
 	// 首参仍是 run：TestMain 的假 sing-box 拦截依赖此约定
 	if cmd.Args[1] != "run" {
 		t.Fatalf("首参应保持为 run（假 sing-box 依赖），实际: %v", cmd.Args[1])
+	}
+	// 配置经标准输入传入，内核不再自己读配置文件
+	if cmd.Args[2] != "-c" || cmd.Args[3] != "stdin" {
+		t.Fatalf("应以 -c stdin 传配置，实际: %v", cmd.Args)
+	}
+}
+
+// 启动前检查不通过时，start 返回错误，不拉起内核
+func TestSingboxStartRejectsUncheckedConfig(t *testing.T) {
+	loadSingboxConfig = loadCheckedConfig
+	t.Cleanup(func() { loadSingboxConfig = os.ReadFile })
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "using_config.json")
+	body := `{"log": {"output": "box.log"}, "outbounds": [{"type": "direct", "tag": "direct"}]}`
+	if err := os.WriteFile(cfgPath, []byte(body), 0644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	s, err := newSingbox(&Config{Execute: exe, Config: cfgPath, dir: dir})
+	if err != nil {
+		t.Fatalf("newSingbox: %v", err)
+	}
+	t.Cleanup(func() { s.logger.Close() })
+
+	if err := s.start(); err == nil || !strings.Contains(err.Error(), "log.output") {
+		t.Fatalf("应因 log.output 拒绝启动，实际: %v", err)
+	}
+	if s.isRunning() {
+		t.Fatal("检查不通过时不应拉起内核")
+	}
+}
+
+// 内核从标准输入收到的是加载器返回的内容，不是磁盘上的配置：磁盘配置会让假内核秒退，
+// 加载器返回的配置让它监听 clash api 就绪。标准输入为空时假内核既不退出也不监听，
+// 所以 start 成功后该地址可拨通，才说明交给内核的是加载器返回的配置
+func TestSingboxStartPassesLoadedConfigToCore(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	addr := fmt.Sprintf("127.0.0.1:%d", freeTCPPort(t))
+	loaded, err := json.Marshal(withClashAPI(addr))
+	if err != nil {
+		t.Fatalf("marshal fake config: %v", err)
+	}
+	loadSingboxConfig = func(string) ([]byte, error) { return loaded, nil }
+	t.Cleanup(func() { loadSingboxConfig = os.ReadFile })
+
+	dir := t.TempDir()
+	s, err := newSingbox(&Config{
+		Execute: exe,
+		Config:  writeFakeConfig(t, dir, fakeConfig{Die: true}),
+		dir:     dir,
+	})
+	if err != nil {
+		t.Fatalf("newSingbox: %v", err)
+	}
+	// LIFO：先停内核、再关日志句柄，TempDir 才能清理
+	t.Cleanup(func() { s.logger.Close() })
+	if err := s.start(); err != nil {
+		t.Fatalf("start 应使用加载器返回的配置并就绪，实际: %v", err)
+	}
+	t.Cleanup(func() { _ = s.stop() })
+	if !s.isRunning() {
+		t.Fatal("start 成功后内核应在运行")
+	}
+	if !waitFor(func() bool { return dialOK(addr) }, time.Second) {
+		t.Fatalf("内核应按加载器返回的配置监听 %s", addr)
 	}
 }
