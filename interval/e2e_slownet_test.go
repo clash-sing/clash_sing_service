@@ -81,6 +81,10 @@ func TestE2ESlowNetworkFirstConnect(t *testing.T) {
 		t.Fatalf("写测试配置: %v", err)
 	}
 
+	// 真内核走生产的启动前检查，交给内核的是检查后的内容（TestMain 默认换成了原样读取）
+	loadSingboxConfig = loadCheckedConfig
+	t.Cleanup(func() { loadSingboxConfig = os.ReadFile })
+
 	s, err := newSingbox(&Config{Execute: singboxExe, Config: cfgPath, dir: dir})
 	if err != nil {
 		t.Fatalf("newSingbox: %v", err)
