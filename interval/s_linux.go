@@ -4,6 +4,7 @@ package interval
 
 import (
 	"fmt"
+	"log"
 	"os"
 	"os/exec"
 	"time"
@@ -26,6 +27,32 @@ func BuildServiceConfig(config Config) *service.Config {
 
 func IsAccessDeniedError(err error) bool {
 	return false
+}
+
+// installService 非 Windows 保持既有安装语义：卸载忽略错误、Install 报错、Start 仅记日志。
+func installService(config *Config, old service.Service, newService ServiceFactory) error {
+	old.Uninstall()
+	srv, err := newService()
+	if err != nil {
+		return err
+	}
+	if err := srv.Install(); err != nil {
+		return err
+	}
+	if err := srv.Start(); err != nil {
+		log.Println("Helper install do start failed:", err)
+	}
+	return nil
+}
+
+func uninstallService(config *Config, srv service.Service) error {
+	if err := srv.Stop(); err != nil {
+		log.Println("Helper uninstall do stop failed:", err)
+	}
+	if err := srv.Uninstall(); err != nil && err != service.ErrNotInstalled {
+		return err
+	}
+	return nil
 }
 
 func newSingboxCMD(config *Config) *exec.Cmd {
