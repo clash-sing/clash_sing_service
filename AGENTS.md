@@ -17,10 +17,12 @@ go build .
 # 静态检查
 go vet ./...
 
-# 单元测试（interval/s_windows_test.go、deployment_windows_test.go、programdata_windows_test.go、service_windows_test.go；#17/#18/#19 回归 + ProgramData 部署/ACL/清理；均带 //go:build windows 标签，只能在 Windows 上跑）
+# 单元测试（s_windows_test.go 是 #17/#18/#19 回归；它和 deployment_windows_test.go、
+# programdata_windows_test.go、service_windows_test.go、e2e_slownet_test.go 带 //go:build windows
+# 标签，只能在 Windows 上跑；api_test.go、logcap_test.go 等不带平台标签，任意平台可跑）
 go test ./...
 
-# 跑单个测试（示例：#18③ 反向用例）
+# 跑单个测试（示例：#18③ 反向用例，在 s_windows_test.go 里，只在 Windows 上有测试可跑）
 go test ./interval/ -run TestSingboxStopClearsStateOnSuccess -v
 
 # 全平台交叉编译 + 打包（仅本地调试用，不发布；版本号取 build.sh 顶部 VERSION，默认 0.0.0）
@@ -67,14 +69,14 @@ git push origin vX.Y.Z
 ### 运行时数据流（这是阅读单文件看不出的核心机制）
 
 ```
-App ──HTTP──▶ helper 服务 (interval.API, 监听 :0 随机端口)
+App ──HTTP──▶ helper 服务 (interval.API, 监听 127.0.0.1:0 随机端口)
                     │
                     ├─ exec.Cmd 启停 ──▶ sing-box.exe 子进程
                     │
                     └─ 端口回写 helper.json 的 port 字段
 ```
 
-1. 服务启动时 `API.Start()` 监听 TCP `:0`（**随机端口**），拿到实际端口后写回 `helper.json`。
+1. 服务启动时 `API.Start()` 监听 TCP `127.0.0.1:0`（**只监听回环地址、随机端口**），拿到实际端口后写回 `helper.json`。
 2. CLI 侧的 `stop` / `status` 通过 `interval.IsRunningByAPI()` / `ShutdownByAPI()` 读 `helper.json` 里的 port，向 `http://127.0.0.1:<port>` 发请求探测/控制 —— 这是 CLI 与正在运行的服务通信的唯一通道。
 3. 服务端 HTTP 路由：`/`（wellcome，CLI `status` 的探测即 GET 根路径判 200）、`/start` `/stop` `/restart` `/status` `/shutdown`（详见 `interval/api.go` 和 README）。`/shutdown` 会先停 sing-box 再停服务自身。
 4. sing-box 子进程统一以 `<execute> run -c <config> -D <helper 所在目录>` 启动（见各平台 `newSingboxCMD`）——`-D` 指定 sing-box 工作目录，sing-box 配置里的相对路径资源（rule-set、geosite 等）以此为基准解析，因此这些资源须放在 helper 同目录。
@@ -97,7 +99,7 @@ App ──HTTP──▶ helper 服务 (interval.API, 监听 :0 随机端口)
 | `main.go` | CLI 子命令分发 |
 | `program.go` | `Program` 实现 `service.Interface`；服务启动时清理孤儿 sing-box 与 helper / sing-box / libcronet 的 `.old` 副本、建 API、`SaveConfig` 落地端口 |
 | `interval/config.go` | `helper.json` 读写 + 校验（`execute`/`config` 必须绝对路径）；HTTP 探测辅助 |
-| `interval/api.go` | HTTP API server，随机端口监听 + 端口回写 |
+| `interval/api.go` | HTTP API server，回环地址随机端口监听 + 端口回写（`interval/api_test.go` 覆盖只监听回环地址） |
 | `interval/singbox.go` | sing-box 子进程生命周期：watcher 独占 Wait、就绪门禁 `waitReady`、`tailWriter` 输出留痕、start/stop/restart/isRunning |
 | `interval/logcap.go` | `CappedWriter` 日志封顶：O_APPEND 追加超过 10 MB 时重建文件只保留最近 2 MB，两个运行时日志共用（`interval/logcap_test.go` 覆盖重建/存量收缩/并发/多进程校准） |
 | `interval/s_{windows,darwin,linux}.go` | 平台相关：`BuildServiceConfig`（服务注册参数）+ sing-box 进程启停实现 + `postSingboxStart`/`CleanupOrphanSingbox` 平台钩子（仅 Windows 实装） |
