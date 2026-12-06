@@ -1,6 +1,7 @@
 package interval
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -151,13 +152,26 @@ func (s *singbox) start() error {
 		return errors.New("singbox is running")
 	}
 	s.tail.reset()
-	// clash api 端口预检（issue #21②）：端口被其它程序占用时，就绪拨号会拨到占用者身上误报成功，
-	// 而 sing-box 要到启动最后阶段才发现冲突退出；拉起前试监听可立即给出明确错误
-	if err := preflightClashAPIPort(s.config.Config); err != nil {
+	// 启动前检查配置，检查通过的内容经标准输入交给内核（见 configcheck.go）。
+	// 端口预检与就绪探测都用这份内容里的 clash api 地址，不再另读配置文件，
+	// 三者针对的才是内核实际要监听的地址
+	body, err := loadSingboxConfig(s.config.Config)
+	if err != nil {
 		s.mu.Unlock()
 		return err
 	}
+	apiAddr, hasAPI := clashAPIAddr(body)
+	// clash api 端口预检（issue #21②）：端口被其它程序占用时，就绪拨号会拨到占用者身上误报成功，
+	// 而 sing-box 要到启动最后阶段才发现冲突退出；拉起前试监听可立即给出明确错误
+	if hasAPI {
+		if err := preflightClashAPIPort(apiAddr); err != nil {
+			s.mu.Unlock()
+			return err
+		}
+	}
 	cmd := newSingboxCMD(s.config)
+	// MultiReader 读完后丢掉对内部 reader 的引用，配置内容不随 s.cmd 留到内核退出
+	cmd.Stdin = io.MultiReader(bytes.NewReader(body))
 	// 子进程 stdout/stderr 经封顶包装写入日志文件（超 10MB 重建保留最近 2MB），
 	// 同时留痕内存尾部供失败摘要；exec 因 MultiWriter 非 *os.File 会建管道经本进程转发，
 	// 全部字节都过这里的 Go 代码，封顶因此可精确生效
@@ -181,7 +195,7 @@ func (s *singbox) start() error {
 	// 就绪门禁（issue #17② + #21 修正）：start 返回失败 = 等待期间进程退出（带真实原因）。
 	// 窗口结束仍存活按「启动中」成功返回——弱网首连时面板/规则集下载会把 clash api listen
 	// 推迟到远超窗口，此时进程是健康的，杀掉会导致重连死循环；后续若真的退出由插件存活轮询兜底
-	if err := s.waitReady(exited); err != nil {
+	if err := s.waitReady(exited, apiAddr, hasAPI); err != nil {
 		_ = s.stop() // 此路径下进程已退、watcher 已清空状态，stop 为 no-op 防御
 		return err
 	}
@@ -227,9 +241,8 @@ func (s *singbox) restart() error {
 // 唯一失败条件是「等待期间进程退出」——配置错误、入站端口被占、TUN 失败等 sing-box 均会自行退出，
 // 由 watcher 经 exited 通知并透出最近输出；配置启用 clash api → 拨号可通则提前返回成功，
 // 窗口结束仍存活同样返回成功（弱网首连时下载阻塞 listen，进程仍在启动中，见 readyWaitTimeout 注释）；
-// 未启用 → 存活一个窗口即视为就绪
-func (s *singbox) waitReady(exited <-chan struct{}) error {
-	addr, hasAPI := clashAPIAddr(s.config.Config)
+// 未启用 → 存活一个窗口即视为就绪。addr / hasAPI 来自 start 加载的配置内容（见 clashAPIAddr）
+func (s *singbox) waitReady(exited <-chan struct{}, addr string, hasAPI bool) error {
 	deadline := time.Now().Add(readyWaitTimeout)
 	for {
 		select {
@@ -266,11 +279,7 @@ func (s *singbox) waitReady(exited <-chan struct{}) error {
 // 且 sing-box 要到启动最后阶段才发现冲突退出（中间可能还隔着面板下载）。试监听成功即释放
 // （listen socket 关闭后端口立即可再绑定）；与 sing-box 随后的绑定之间存在微小竞态，属尽力而为的
 // 预检，最终一致性由 sing-box 绑定失败退出 + watcher + 插件存活轮询保证
-func preflightClashAPIPort(configPath string) error {
-	addr, ok := clashAPIAddr(configPath)
-	if !ok {
-		return nil
-	}
+func preflightClashAPIPort(addr string) error {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return fmt.Errorf("clash api address %s is already in use: %w", addr, err)
@@ -279,13 +288,9 @@ func preflightClashAPIPort(configPath string) error {
 	return nil
 }
 
-// clashAPIAddr 从 sing-box 配置解析 clash api 监听地址（external_controller）；
-// 配置缺失或无该字段时 ok=false
-func clashAPIAddr(path string) (string, bool) {
-	body, err := os.ReadFile(path)
-	if err != nil {
-		return "", false
-	}
+// clashAPIAddr 从 sing-box 配置内容解析 clash api 监听地址（external_controller）；
+// 内容无法解析或无该字段时 ok=false
+func clashAPIAddr(body []byte) (string, bool) {
 	var cfg struct {
 		Experimental *struct {
 			ClashAPI *struct {
