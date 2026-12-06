@@ -289,7 +289,8 @@ const (
 func newSingboxCMD(config *Config) *exec.Cmd {
 	// --disable-color（issue #22）：sing-box 日志默认带 ANSI 终端颜色码且写管道也不例外，
 	// 启动失败透出原始输出时 App 会显示乱码控制字符；服务场景本就无终端，禁用之
-	args := []string{"run", "-c", config.Config, "-D", config.dir, "--disable-color"}
+	// -c stdin：配置经标准输入传入，内容是启动前检查过的那份（见 configcheck.go）
+	args := []string{"run", "-c", "stdin", "-D", config.dir, "--disable-color"}
 	cmd := exec.Command(config.Execute, args...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{
 		CreationFlags: CREATE_NEW_CONSOLE,
