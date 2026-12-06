@@ -8,6 +8,8 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,10 +19,11 @@ import (
 
 	"github.com/kardianos/service"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc/mgr"
 )
 
 func BuildServiceConfig(config Config) *service.Config {
-	return &service.Config{
+	cfg := &service.Config{
 		Name:        config.HelperName,
 		DisplayName: config.HelperDisplayName,
 		Description: config.HelperDescription,
@@ -31,6 +34,234 @@ func BuildServiceConfig(config Config) *service.Config {
 			"RunAs":       "LocalSystem",
 		},
 	}
+	if isProgramDataExecute(config.Execute) {
+		if bin, err := ProgramDataBinDir(); err == nil {
+			cfg.Executable = filepath.Join(bin, helperExeName)
+			cfg.Arguments = []string{"service", "-dir", config.GetDir()}
+		}
+	}
+	return cfg
+}
+
+// isProgramDataExecute 判断 execute 是否位于 ProgramData 部署目录。
+func isProgramDataExecute(path string) bool {
+	bin, err := ProgramDataBinDir()
+	if err != nil {
+		return false
+	}
+	return strings.EqualFold(filepath.Clean(filepath.Dir(path)), filepath.Clean(bin))
+}
+
+var (
+	validateTarget     = validateServiceTarget
+	stopServiceTimeout = 30 * time.Second
+	installRetryDelay  = 500 * time.Millisecond
+	installRetryCount  = 6
+)
+
+var serviceNamePattern = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+
+// ValidateServiceName 限制服务名安全字符集与长度，避免借提权操作任意系统服务。
+func ValidateServiceName(name string) error {
+	if !serviceNamePattern.MatchString(name) {
+		return fmt.Errorf("非法服务名: %q", name)
+	}
+	return nil
+}
+
+var (
+	productHelperImagePattern     = regexp.MustCompile(`(?i)\\users\\[^\\]+\\appdata\\local\\com\.clashsing\\.*clash_sing_helper\.exe`)
+	programDataHelperImagePattern = regexp.MustCompile(`(?i)\\programdata\\clashsing\\bin\\clash_sing_helper\.exe`)
+)
+
+// isKnownHelperImagePath 判断服务的 ImagePath 是否为本产品 helper：任意用户的
+// %LOCALAPPDATA%\com.clashsing\...\clash_sing_helper.exe 或 ProgramData 部署路径。
+// 允许跨用户 profile 迁移/卸载旧服务。
+func isKnownHelperImagePath(binPath string) bool {
+	return productHelperImagePattern.MatchString(binPath) ||
+		programDataHelperImagePattern.MatchString(binPath)
+}
+
+// validateServiceTarget 校验同名服务确实属于本产品（ImagePath 指向本产品 helper）。
+func validateServiceTarget(srv service.Service, config *Config) error {
+	_, err := srv.Status()
+	if errors.Is(err, service.ErrNotInstalled) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("查询服务状态失败: %w", err)
+	}
+	m, err := mgr.Connect()
+	if err != nil {
+		return fmt.Errorf("连接 SCM 失败: %w", err)
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(config.HelperName)
+	if err != nil {
+		if errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+			return nil
+		}
+		return fmt.Errorf("打开服务失败: %w", err)
+	}
+	defer s.Close()
+	cfg, err := s.Config()
+	if err != nil {
+		return fmt.Errorf("读取服务配置失败: %w", err)
+	}
+	if isKnownHelperImagePath(cfg.BinaryPathName) {
+		return nil
+	}
+	return fmt.Errorf("服务 %s 的 ImagePath 不属于本产品，拒绝操作: %s", config.HelperName, cfg.BinaryPathName)
+}
+
+// killServiceProcess 强杀服务进程（Job Object 会连带结束 sing-box）。
+func killServiceProcess(name string) error {
+	scm, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseServiceHandle(scm)
+	svcName, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return err
+	}
+	h, err := windows.OpenService(scm, svcName, windows.SERVICE_QUERY_STATUS)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseServiceHandle(h)
+	var status windows.SERVICE_STATUS_PROCESS
+	var needed uint32
+	if err := windows.QueryServiceStatusEx(
+		h, windows.SC_STATUS_PROCESS_INFO,
+		(*byte)(unsafe.Pointer(&status)), uint32(unsafe.Sizeof(status)), &needed,
+	); err != nil {
+		return err
+	}
+	pid := int(status.ProcessId)
+	if pid == 0 || pid == os.Getpid() {
+		return nil
+	}
+	cmd := exec.Command("taskkill", "/F", "/PID", strconv.Itoa(pid))
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	return cmd.Run()
+}
+
+// stopOldService 停止并卸载旧服务；返回 Uninstall 错误（已不存在视为成功）。
+func stopOldService(old service.Service, config *Config) error {
+	status, err := old.Status()
+	if errors.Is(err, service.ErrNotInstalled) {
+		return nil
+	}
+	if err == nil && status == service.StatusRunning {
+		if err := StopWithTimeout(old, stopServiceTimeout); err != nil {
+			log.Printf("[HELPER WARNING] 停止旧服务失败，尝试强杀: %v", err)
+			_ = killServiceProcess(config.HelperName)
+			_ = StopWithTimeout(old, stopServiceTimeout)
+		}
+	}
+	if err := old.Uninstall(); err != nil {
+		// kardianos Windows Uninstall 对不存在服务返回普通 error（"is not installed"），
+		// 不是 service.ErrNotInstalled；按已不存在处理，保证后续 cleanup 仍执行。
+		if errors.Is(err, service.ErrNotInstalled) ||
+			strings.Contains(strings.ToLower(err.Error()), "not installed") {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// installWithRetry 处理 SCM marked-for-deletion 竞态：DeleteService 后立即 Install 可能失败。
+func installWithRetry(srv service.Service) error {
+	var lastErr error
+	for i := 0; i < installRetryCount; i++ {
+		if err := srv.Install(); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+		if i < installRetryCount-1 {
+			time.Sleep(installRetryDelay)
+		}
+	}
+	return lastErr
+}
+
+func installLegacy(newService ServiceFactory) error {
+	srv, err := newService()
+	if err != nil {
+		return err
+	}
+	if err := installWithRetry(srv); err != nil {
+		return err
+	}
+	if err := srv.Start(); err != nil {
+		log.Println("Helper install do start failed:", err)
+	}
+	return nil
+}
+
+// rollbackExecute 把 helper.json 的 execute 回滚到暂存 sing-box。
+func rollbackExecute(config *Config) {
+	config.Execute = filepath.Join(config.GetDir(), singBoxExeName)
+	if err := SaveConfig(config); err != nil {
+		log.Printf("[HELPER WARNING] 回滚 execute 失败: %v", err)
+	}
+}
+
+func installService(config *Config, old service.Service, newService ServiceFactory) error {
+	if err := ValidateServiceName(config.HelperName); err != nil {
+		return err
+	}
+	if err := validateTarget(old, config); err != nil {
+		return err
+	}
+	if err := stopOldService(old, config); err != nil {
+		log.Printf("[HELPER WARNING] 卸载旧服务失败，继续尝试部署: %v", err)
+	}
+
+	deployment, err := DeployWindowsAssets(config)
+	if err != nil {
+		log.Printf("[HELPER WARNING] ProgramData 部署失败，回退旧布局: %v", err)
+		rollbackExecute(config)
+		return installLegacy(newService)
+	}
+	srv, err := newService()
+	if err != nil {
+		log.Printf("[HELPER WARNING] 创建部署服务失败，回退旧布局: %v", err)
+		rollbackExecute(config)
+		return installLegacy(newService)
+	}
+	if err := installWithRetry(srv); err != nil {
+		log.Printf("[HELPER WARNING] 安装部署服务失败，回退旧布局: %v", err)
+		rollbackExecute(config)
+		return installLegacy(newService)
+	}
+	if err := WriteDeploymentManifest(deployment.TargetDir, Version, deployment.Files); err != nil {
+		log.Printf("[HELPER WARNING] 写部署清单失败: %v", err)
+	}
+	if err := srv.Start(); err != nil {
+		log.Println("Helper install do start failed:", err)
+	}
+	return nil
+}
+
+func uninstallService(config *Config, srv service.Service) error {
+	if err := ValidateServiceName(config.HelperName); err != nil {
+		return err
+	}
+	if err := validateTarget(srv, config); err != nil {
+		return err
+	}
+	if err := stopOldService(srv, config); err != nil {
+		log.Println("Helper uninstall failed:", err)
+		return err
+	}
+	if err := CleanupProgramData(); err != nil {
+		log.Printf("[HELPER WARNING] 清理 ProgramData 失败: %v", err)
+	}
+	return nil
 }
 
 func IsAccessDeniedError(err error) bool {
