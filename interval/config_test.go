@@ -1,6 +1,7 @@
 package interval
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -20,8 +21,17 @@ func TestSetConfigDirOverrideValidation(t *testing.T) {
 // TestReadConfigUsesOverride 校验 ReadConfig 在覆盖目录下读取 helper.json。
 func TestReadConfigUsesOverride(t *testing.T) {
 	dir := t.TempDir()
-	body := `{"execute":"C:\\x\\sing-box.exe","config":"C:\\x\\using_config.json","helperName":"clash_sing_service","helperDisplayName":"d","helperDescription":"d"}`
-	if err := os.WriteFile(filepath.Join(dir, "helper.json"), []byte(body), 0644); err != nil {
+	body, err := json.Marshal(Config{
+		Execute:           filepath.Join(dir, "sing-box"),
+		Config:            filepath.Join(dir, "using_config.json"),
+		HelperName:        "clash_sing_service",
+		HelperDisplayName: "d",
+		HelperDescription: "d",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "helper.json"), body, 0644); err != nil {
 		t.Fatal(err)
 	}
 	if err := SetConfigDirOverride(dir); err != nil {
