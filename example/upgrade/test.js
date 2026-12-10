@@ -12,23 +12,20 @@ console.log("dirname:", dirname);
 console.log("current exe:", currentExe);
 console.log("latest exe:", latestExe);
 
-// 将多个命令cmds = [{exe:x1.exe, args:[xxx]},{exe:x2.exe, args:[]}] 构造成命令数组 ["x1.exe xxx", "x2.exe"]
+// 将单个参数按平台转义：Windows 用双引号（"" 转义），Unix 用单引号（'\'' 转义，避免 sh -c 嵌套双引号冲突）
+const quoteArg = (val) => {
+  const s = String(val);
+  return isWin
+    ? `"${s.replace(/"/g, '""')}"`
+    : `'${s.replace(/'/g, "'\\''")}'`;
+};
+
+// 将多个命令 cmds = [{exe: x1.exe, args: [xxx]}, {exe: x2.exe, args: []}] 构造成命令数组
 const renderCMDs = (cmds) => {
   return cmds.map((cmd) => {
-    // 处理命令
-    const exe = isWin
-      ? `"${cmd.exe.replace(/"/g, '""')}"` // win 将" 替换为""
-      : `"${cmd.exe.replace(/"/g, '\\"')}"`; // unix 将" 替换为\"
-    // 处理参数
-    const args = cmd.args
-      ?.map(
-        (arg) =>
-          isWin
-            ? `"${String(arg).replace(/"/g, '""')}"` // win 将" 替换为""
-            : `"${String(arg).replace(/"/g, '\\"')}"` // unix 将" 替换为\"
-      )
-      .join(" "); // 将多个参数使用空格拼接
-    return `${exe} ${args ? " " + args : ""}`;
+    const exe = quoteArg(cmd.exe);
+    const args = (cmd.args || []).map(quoteArg).join(" ");
+    return args ? `${exe} ${args}` : exe;
   });
 };
 
@@ -44,7 +41,7 @@ const getStatus = async (exe) => {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
-  return stdout.replace("\n", "");
+  return stdout.trim();
 };
 
 // 获取版本
@@ -59,14 +56,17 @@ const getVersion = async (exe) => {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
-  return stdout.replace("\n", "");
+  return stdout.trim();
 };
 
 const checkUpgrade = async () => {
-  const currentVersion = await getVersion(currentExe); // 获取当前版本
-  const latestVersion = await getVersion(latestExe); // 获取最新版本
+  const currentVersion = Number(await getVersion(currentExe)); // 获取当前版本（纯数字格式）
+  const latestVersion = Number(await getVersion(latestExe)); // 获取最新版本
   console.log("current version:", currentVersion);
   console.log("latest version:", latestVersion);
+  if (Number.isNaN(currentVersion) || Number.isNaN(latestVersion)) {
+    throw new Error(`invalid version: current=${currentVersion}, latest=${latestVersion}`);
+  }
   if (currentVersion >= latestVersion) {
     // 比对版本 已是最新 跳过升级
     console.log("is latest, ignore");
@@ -101,28 +101,26 @@ const checkUpgrade = async () => {
   } else {
     // 如果是unix使用cp -f复制文件
     cmds.push({
-      cmd: "cp",
+      exe: "cp",
       args: ["-f", latestExe, currentExe],
     });
   }
   // install
-  // 最新文件执行install
+  // 对已覆盖更新的 currentExe 执行 install（helper.json 位于 currentExe 同目录）
   cmds.push({
-    exe: latestExe,
+    exe: currentExe,
     args: ["install"],
   });
 
   // run
-  // 将cmds渲染并根据平台加入分割符号
-  // 如果是win 使用 " ; " 来分割已格式化的命令
-  // 如果是unix 使用 " && " 来分割已格式化的命令
+  // 将 cmds 渲染并根据平台加入分割符号
+  // Windows 使用 " ; "，Unix 使用 " && "
   const renderedCMD = renderCMDs(cmds).join(isWin ? " ; " : " && ");
 
-  // 如果是win 使用 powershell 来执行总命令
-  // 如果是unix 使用 sh -c 来执行总命令
+  // Windows 通过 powershell 执行；Unix 由 sudo-prompt 直接交由 shell 执行
   const cmd = isWin
     ? `powershell -NoProfile -Command "${renderedCMD}"`
-    : `sh -c "${renderedCMD}"`;
+    : renderedCMD;
 
   console.log("upgrade cmd:", JSON.stringify(cmd));
   // 最后 使用提权工具去执行这最终的命令

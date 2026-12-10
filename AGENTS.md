@@ -38,14 +38,16 @@ git push origin vX.Y.Z
 > **测试的假 sing-box 机制**（`s_windows_test.go` 的 `TestMain`）：拦截首参 `run`，把测试二进制自身复用为假 sing-box（配置从标准输入读，与真实启动参数 `-c stdin` 一致；`TestMain` 把 `loadSingboxConfig` 换成原样读取，假配置的控制字段才不会被启动前检查拒绝）——假配置字段 `die`（秒退，模拟配置错误）、`hang`（挂起但不监听，模拟就绪失败）、`experimental.clash_api.external_controller`（监听该地址即模拟就绪成功）。`stopSingboxProcess` 与 `readyProbeTimeout` 是包级变量，测试里可替换/缩短（分别模拟停止失败与就绪超时）。新增生命周期相关测试沿用此机制即可，无需引入 mock 框架。
 
 > **两种构建的产物名不同（反直觉，务必留意）**：
-> - `go build .`（无 `-o`）的输出名 = **Go module 名**（导入路径最后一段）= `clash_sing_service(.exe)`，仅用于本地调试。Windows 上被 `.gitignore` 的 `*.exe` 规则忽略；**darwin/linux 上裸名 `clash_sing_service` 不在忽略规则内**（`.gitignore` 只忽略 `.build/`、`dist/`、`*.exe` 等），勿误提交。
+> - `go build .`（无 `-o`）的输出名 = **Go module 名**（导入路径最后一段）= `clash_sing_service(.exe)`，仅用于本地调试。`.gitignore` 已忽略 `*.exe` 与 `/clash_sing_service`，避免误提交。
 > - `build.sh` 用 `-o clash_sing_helper(.exe)` 显式指定产出名 `clash_sing_helper(.exe)`，是正式发布名，与 `flutter_sing_box/assets/windows/clash_sing_helper.exe` 的 asset 契约对齐。
 > - 两者是同一个程序，名字不同源于 module 名（`clash_sing_service`）与发布产物名（`clash_sing_helper`）相互独立——改 module 名只影响 `go build .` 的产物名，不影响 `build.sh` 发布名；反之亦然。
 
 `build.sh` 关键点（**仅本地调试用**，不含任何发布逻辑）：
 - 用 `-ldflags "-X 'clash_sing_service/interval.Version=${VERSION}'"` 把版本号注入 `interval.Version`（见 `interval/const.go`）。顶部 `VERSION` 默认 `0.0.0`、仅调试用，不要手改 `const.go`。
 
-**正式发版走 CI**（`.github/workflows/release.yml`，2026-10-26 起替代旧的 `./build.sh release`）：推 `v*` tag → ubuntu 单 job 交叉编译与 build.sh 相同的 7 平台 → 版本号从 **tag 名**注入（tag 是版本号唯一事实来源，`v1.2.3` → `1.2.3`）→ 打包为 `os-arch.tar.gz/.zip`（CI 是 Linux，直接用 `zip` 命令，不依赖 powershell）→ 生成 `checksums.txt` → `gh release create` 发布（Release 已存在则 `gh release upload --clobber` 覆盖，支持 job 重跑）。tag 必须是纯三段 `vX.Y.Z`——workflow 有格式护栏直接失败（`version` 子命令的数值升级链依赖此格式，不接受 `-rc1` 等后缀）。tag 须打在包含该 workflow 文件的 commit 之后。
+**PR 检查与正式发版走 CI**：
+- **PR / `main` 检查**（`.github/workflows/ci.yml`）：并行在 `ubuntu-latest`（含跨平台 `go vet` 与 `-race` 单测）与 `windows-latest`（含全部 `//go:build windows` 测试）上运行 `go vet ./...` 与 `go test ./...`。
+- **正式发版**（`.github/workflows/release.yml`，2026-10-26 起替代旧的 `./build.sh release`）：推 `v*` tag → ubuntu 单 job 交叉编译与 build.sh 相同的 7 平台 → 版本号从 **tag 名**注入（tag 是版本号唯一事实来源，`v1.2.3` → `1.2.3`）→ 打包为 `os-arch.tar.gz/.zip`（CI 是 Linux，直接用 `zip` 命令，不依赖 powershell）→ 生成 `checksums.txt` → `gh release create` 发布（Release 已存在则 `gh release upload --clobber` 覆盖，支持 job 重跑）。tag 必须是纯三段 `vX.Y.Z`——workflow 有格式护栏直接失败（`version` 子命令的数值升级链依赖此格式，不接受 `-rc1` 等后缀）。tag 须打在包含该 workflow 文件的 commit 之后。
 - **Windows 打包用 PowerShell `Compress-Archive`（非 `zip`）**：`build.sh` 打包 Windows 产物时调用 `powershell.exe -NoProfile -Command "Compress-Archive -Path '<file>' -DestinationPath '<zip>' -Force -ErrorAction Stop"`，因为 Windows Git Bash 无 `zip` 命令。调用前还用 `env -u PSModulePath` 清掉继承的模块路径——父进程若是 pwsh，会继承含 PowerShell 7 模块路径的 PSModulePath，Windows PowerShell 5.1 会先解析到不兼容的 PS7 版 Microsoft.PowerShell.Archive 且失败后不回退，导致 Compress-Archive 不可用。`-Path` 传单文件即只存 basename（语义等同 `zip -j`，已验证 zip 内仅 `clash_sing_helper.exe`）；`-Force` 覆盖旧 zip，`-ErrorAction Stop` 确保打包失败时 `set -e` 能中止脚本（darwin/linux 仍用 `tar`）。
 
 ## 本地调试前置（不做必踩坑）

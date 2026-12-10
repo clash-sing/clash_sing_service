@@ -59,10 +59,10 @@ tar -C .build/darwin/arm64 -czf dist/darwin-arm64.tar.gz clash_sing_helper
 echo "Package darwin arm64 clash_sing_helper success: 'dist/darwin-arm64.tar.gz'"
 
 tar -C .build/linux/amd64 -czf dist/linux-amd64.tar.gz clash_sing_helper
-echo "Package linux amd64 clash_sing_helper success: 'dist/linux-amd64.zip'"
+echo "Package linux amd64 clash_sing_helper success: 'dist/linux-amd64.tar.gz'"
 
 tar -C .build/linux/arm64 -czf dist/linux-arm64.tar.gz clash_sing_helper
-echo "Package linux arm64 clash_sing_helper success: 'dist/linux-arm64.zip'"
+echo "Package linux arm64 clash_sing_helper success: 'dist/linux-arm64.tar.gz'"
 
 # 打包用 env -u PSModulePath 隔离：父进程若是 pwsh，会继承含 PowerShell 7 模块路径的 PSModulePath，
 # Windows PowerShell 5.1 会先解析到 PS7 版 Microsoft.PowerShell.Archive（不兼容）且失败后不回退，导致 Compress-Archive 不可用
