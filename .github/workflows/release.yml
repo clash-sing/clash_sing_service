@@ -14,16 +14,33 @@ jobs:
     steps:
       - name: 检出代码
         uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: 校验 tag 格式与 main 主线归属
+        env:
+          TAG: ${{ github.ref_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # version 子命令与升级脚本依赖 X.Y.Z 三段纯数字，tag 打错格式直接失败
+          if [[ ! "${TAG#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::tag ($TAG) 必须形如 vX.Y.Z（三段纯数字）"
+            exit 1
+          fi
+          if ! git show-ref --verify --quiet refs/remotes/origin/main; then
+            git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+          fi
+          if ! git rev-list --first-parent refs/remotes/origin/main | awk -v sha="$SHA" '$0 == sha { found = 1 } END { exit(found ? 0 : 1) }'; then
+            echo "::error::tag $TAG ($SHA) 不在 main 分支主线提交上；请先将改动合入 main，切到最新 main 后再打 v* tag。"
+            exit 1
+          fi
+          echo "✓ $TAG 格式合法且位于 main 主线 ($SHA)。"
 
       - name: 安装 Go（版本跟随 go.mod）
         uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-
-      - name: 校验 tag 版本格式
-        run: |
-          # version 子命令与升级脚本依赖 X.Y.Z 三段纯数字，tag 打错格式直接失败
-          [[ "${GITHUB_REF_NAME#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "tag 必须形如 vX.Y.Z"; exit 1; }
 
       - name: 交叉编译并打包
         run: |

@@ -30,7 +30,7 @@ go test ./interval/ -run TestSingboxStopClearsStateOnSuccess -v
 # 产物：darwin/linux × amd64/arm64，windows × amd64/arm64/386
 ./build.sh
 
-# 正式发版：推 v 开头的 tag 触发 CI（.github/workflows/release.yml）
+# 正式发版：在最新 main 主线提交上推 v 开头的 tag 触发 CI（.github/workflows/release.yml）
 git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
@@ -47,7 +47,7 @@ git push origin vX.Y.Z
 
 **PR 检查与正式发版走 CI**：
 - **PR / `main` 检查**（`.github/workflows/ci.yml`）：并行在 `ubuntu-latest`（含跨平台 `go vet` 与 `-race` 单测）与 `windows-latest`（含全部 `//go:build windows` 测试）上运行 `go vet ./...` 与 `go test ./...`。
-- **正式发版**（`.github/workflows/release.yml`，2026-10-26 起替代旧的 `./build.sh release`）：推 `v*` tag → ubuntu 单 job 交叉编译与 build.sh 相同的 7 平台 → 版本号从 **tag 名**注入（tag 是版本号唯一事实来源，`v1.2.3` → `1.2.3`）→ 打包为 `os-arch.tar.gz/.zip`（CI 是 Linux，直接用 `zip` 命令，不依赖 powershell）→ 生成 `checksums.txt` → `gh release create` 发布（Release 已存在则 `gh release upload --clobber` 覆盖，支持 job 重跑）。tag 必须是纯三段 `vX.Y.Z`——workflow 有格式护栏直接失败（`version` 子命令的数值升级链依赖此格式，不接受 `-rc1` 等后缀）。tag 须打在包含该 workflow 文件的 commit 之后。
+- **正式发版**（`.github/workflows/release.yml`，2026-10-26 起替代旧的 `./build.sh release`）：推 `v*` tag → ubuntu 单 job 交叉编译与 build.sh 相同的 7 平台 → 版本号从 **tag 名**注入（tag 是版本号唯一事实来源，`v1.2.3` → `1.2.3`）→ 打包为 `os-arch.tar.gz/.zip`（CI 是 Linux，直接用 `zip` 命令，不依赖 powershell）→ 生成 `checksums.txt` → `gh release create` 发布（Release 已存在则 `gh release upload --clobber` 覆盖，支持 job 重跑）。tag 必须是纯三段 `vX.Y.Z` 且打在 `main` 分支主线（`--first-parent`）提交上——workflow 会在安装 Go 前同时校验格式与 `main` 主线归属，不满足则直接失败（`version` 子命令的数值升级链依赖纯三段格式，不接受 `-rc1` 等后缀）。tag 须打在包含该 workflow 文件的 commit 之后。
 - **Windows 打包用 PowerShell `Compress-Archive`（非 `zip`）**：`build.sh` 打包 Windows 产物时调用 `powershell.exe -NoProfile -Command "Compress-Archive -Path '<file>' -DestinationPath '<zip>' -Force -ErrorAction Stop"`，因为 Windows Git Bash 无 `zip` 命令。调用前还用 `env -u PSModulePath` 清掉继承的模块路径——父进程若是 pwsh，会继承含 PowerShell 7 模块路径的 PSModulePath，Windows PowerShell 5.1 会先解析到不兼容的 PS7 版 Microsoft.PowerShell.Archive 且失败后不回退，导致 Compress-Archive 不可用。`-Path` 传单文件即只存 basename（语义等同 `zip -j`，已验证 zip 内仅 `clash_sing_helper.exe`）；`-Force` 覆盖旧 zip，`-ErrorAction Stop` 确保打包失败时 `set -e` 能中止脚本（darwin/linux 仍用 `tar`）。
 
 ## 本地调试前置（不做必踩坑）
